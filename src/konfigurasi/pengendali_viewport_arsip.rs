@@ -146,3 +146,148 @@ impl PengendaliViewportArsip {
         }
     }
 }
+
+#[cfg(test)]
+mod pengujian {
+    use std::{thread, time::{Duration, Instant}};
+    use super::{PengendaliViewportArsip, PenyimpananArsip, PerkembanganViewportArsip};
+    use crate::terminal::ArsipRiwayat;
+    fn identitas(arsip: &ArsipRiwayat) -> String {
+        arsip.direktori().file_name().unwrap().to_str().unwrap().to_owned()
+    }
+    fn tunggu(
+        pengendali: &mut PengendaliViewportArsip,
+        kondisi: impl Fn(&PerkembanganViewportArsip) -> bool,
+    ) -> PerkembanganViewportArsip {
+        let batas = Instant::now() + Duration::from_secs(5);
+        loop {
+            let hasil = pengendali.perbarui().unwrap();
+            if kondisi(&hasil) {
+                return hasil;
+            }
+            assert!(Instant::now() < batas, "Pengendali tidak selesai");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[test]
+    fn meminta_dan_menyimpan_halaman_arsip() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let id = identitas(&arsip);
+        for indeks in 0..6 {
+            arsip.simpan_baris(&format!("baris-{indeks}")).unwrap();
+        }
+        let mut pengendali = PengendaliViewportArsip::baru(penyimpanan).unwrap();
+        pengendali.atur_tujuan(&id, 1, 6, 2..4).unwrap();
+        assert!(matches!(pengendali.perbarui().unwrap(), PerkembanganViewportArsip::Diajukan(_)));
+        assert!(pengendali.sedang_membaca());
+        tunggu(&mut pengendali, |hasil| matches!(hasil, PerkembanganViewportArsip::Diterima(_)));
+        assert_eq!(pengendali.baca_baris(2), Some("baris-2"));
+        assert_eq!(pengendali.baca_baris(3), Some("baris-3"));
+        assert!(!pengendali.sedang_membaca());
+    }
+    #[test]
+    fn cache_mencegah_permohonan_berulang() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let id = identitas(&arsip);
+        arsip.simpan_baris("tersimpan").unwrap();
+        let mut pengendali = PengendaliViewportArsip::baru(penyimpanan).unwrap();
+        pengendali.atur_tujuan(&id, 1, 1, 0..1).unwrap();
+        pengendali.perbarui().unwrap();
+        tunggu(&mut pengendali, |hasil| matches!(hasil, PerkembanganViewportArsip::Diterima(_)));
+        pengendali.atur_tujuan(&id, 1, 1, 0..1).unwrap();
+        assert_eq!(pengendali.perbarui().unwrap(), PerkembanganViewportArsip::Diam);
+        assert_eq!(pengendali.jumlah_halaman(), 1);
+    }
+    #[test]
+    fn mengabaikan_hasil_lama_setelah_gulir_cepat() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let id = identitas(&arsip);
+        for indeks in 0..6 {
+            arsip.simpan_baris(&format!("baris-{indeks}")).unwrap();
+        }
+        let mut pengendali = PengendaliViewportArsip::baru(penyimpanan).unwrap();
+        pengendali.atur_tujuan(&id, 1, 6, 0..2).unwrap();
+        pengendali.perbarui().unwrap();
+        pengendali.atur_tujuan(&id, 1, 6, 4..6).unwrap();
+        tunggu(&mut pengendali, |hasil| matches!(hasil, PerkembanganViewportArsip::Diabaikan(_)));
+        assert!(matches!(pengendali.perbarui().unwrap(), PerkembanganViewportArsip::Diajukan(_)));
+        tunggu(&mut pengendali, |hasil| matches!(hasil, PerkembanganViewportArsip::Diterima(_)));
+        assert_eq!(pengendali.baca_baris(4), Some("baris-4"));
+        assert_eq!(pengendali.baca_baris(5), Some("baris-5"));
+    }
+    #[test]
+    fn kegagalan_dihentikan_sampai_retry_eksplisit() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let mut pengendali = PengendaliViewportArsip::baru(penyimpanan).unwrap();
+        pengendali.atur_tujuan("session-TidakAda", 1, 1, 0..1).unwrap();
+        pengendali.perbarui().unwrap();
+        let hasil = tunggu(&mut pengendali, |hasil| matches!(hasil, PerkembanganViewportArsip::Gagal { .. }));
+        assert!(matches!(hasil, PerkembanganViewportArsip::Gagal { .. }));
+        pengendali.atur_tujuan("session-TidakAda", 1, 1, 0..1).unwrap();
+        assert_eq!(pengendali.perbarui().unwrap(), PerkembanganViewportArsip::Diam);
+        pengendali.coba_lagi();
+        assert!(matches!(pengendali.perbarui().unwrap(), PerkembanganViewportArsip::Diajukan(_)));
+    }
+    #[test]
+    fn kegagalan_permohonan_usang_tidak_memblokir_tujuan_baru() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let id = identitas(&arsip);
+        arsip.simpan_baris("tersedia").unwrap();
+        let mut pengendali = PengendaliViewportArsip::baru(penyimpanan).unwrap();
+        pengendali.atur_tujuan("session-TidakAda", 1, 1, 0..1).unwrap();
+        pengendali.perbarui().unwrap();
+        pengendali.atur_tujuan(&id, 1, 1, 0..1).unwrap();
+        tunggu(&mut pengendali, |hasil| matches!(hasil, PerkembanganViewportArsip::Diabaikan(_)));
+        assert!(matches!(pengendali.perbarui().unwrap(), PerkembanganViewportArsip::Diajukan(_)));
+        tunggu(&mut pengendali, |hasil| matches!(hasil, PerkembanganViewportArsip::Diterima(_)));
+        assert_eq!(pengendali.baca_baris(0), Some("tersedia"));
+    }
+    #[test]
+    fn generasi_baru_mengharuskan_pembacaan_ulang() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let id = identitas(&arsip);
+        arsip.simpan_baris("awal").unwrap();
+        let mut pengendali = PengendaliViewportArsip::baru(penyimpanan).unwrap();
+        pengendali.atur_tujuan(&id, 1, 1, 0..1).unwrap();
+        pengendali.perbarui().unwrap();
+        tunggu(&mut pengendali, |hasil| matches!(hasil, PerkembanganViewportArsip::Diterima(_)));
+        assert_eq!(pengendali.baca_baris(0), Some("awal"));
+        pengendali.atur_tujuan(&id, 2, 1, 0..1).unwrap();
+        assert_eq!(pengendali.baca_baris(0), None);
+        assert!(matches!(pengendali.perbarui().unwrap(), PerkembanganViewportArsip::Diajukan(_)));
+    }
+    #[test]
+    fn menolak_tujuan_tidak_valid() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let mut pengendali = PengendaliViewportArsip::baru(penyimpanan).unwrap();
+        assert!(pengendali.atur_tujuan("", 1, 10, 0..1).is_err());
+        assert!(pengendali.atur_tujuan("sesi", 1, 10, 0..11).is_err());
+        assert_eq!(pengendali.perbarui().unwrap(), PerkembanganViewportArsip::Diam);
+    }
+    #[test]
+    fn membaca_halaman_arsip_di_luar_sepuluhribu_baris() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let id = identitas(&arsip);
+        let isi: String = (0..10_050).map(|indeks| format!("baris-{indeks:05}\n")).collect();
+        std::fs::write(arsip.direktori().join("scrollback.log"), isi).unwrap();
+        let mut pengendali = PengendaliViewportArsip::baru(penyimpanan).unwrap();
+        pengendali.atur_tujuan(&id, 1, 10_050, 0..2).unwrap();
+        tunggu(&mut pengendali, |hasil| matches!(hasil, PerkembanganViewportArsip::Diterima(_)));
+        assert_eq!(pengendali.baca_baris(0), Some("baris-00000"));
+        assert_eq!(pengendali.baca_baris(1), Some("baris-00001"));
+    }
+}

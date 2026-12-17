@@ -233,3 +233,28 @@ unsafe extern "system" fn amati_pesan(kode: i32, wparam: WPARAM, lparam: LPARAM)
     }
     unsafe { CallNextHookEx(null_mut(), kode, wparam, lparam) }
 }
+
+#[cfg(test)]
+mod pengujian_metadata_kitty {
+    use super::*;
+    #[test]
+    fn kitty_win32_layout_native_spasi() {
+        let cuplikan = CuplikanTombolWin32 {
+            metadata: MetadataTombolWin32::dari_pesan(0x20, 0x00390001).unwrap(),
+            keadaan: [0; 256],
+            layout: unsafe { GetKeyboardLayout(0) },
+        };
+        assert!(!cuplikan.layout.is_null());
+        assert_eq!(cuplikan.karakter_layout(false), Some(' '));
+        assert_eq!(cuplikan.metadata_kitty().unwrap().sandi_report_all(31, " ").unwrap(), b"\x1b[32::32;1;32u");
+    }
+    #[test]
+    fn kitty_win32_layout_native_kontrol_kanan() {
+        let cuplikan = CuplikanTombolWin32 {
+            metadata: MetadataTombolWin32::dari_pesan(0x11, 0x011D0001).unwrap(),
+            keadaan: [0; 256],
+            layout: unsafe { GetKeyboardLayout(0) },
+        };
+        assert_eq!(cuplikan.metadata_kitty().unwrap().sandi_report_all(31, "").unwrap(), b"\x1b[57448;5u");
+    }
+}

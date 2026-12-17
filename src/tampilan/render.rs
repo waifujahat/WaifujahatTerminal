@@ -5,6 +5,7 @@
  * Purpose : Renders ANSI output, selection and terminal application chrome
  */
 
+use waifujahat_terminal::lokalisasi::{Kunci, teks_status_tampilan};
 use gpui::{Context, CursorStyle, MouseButton, ObjectFit, StyledImage, Window, div, img, prelude::*, px, rgb, rgba};
 use waifujahat_terminal::terminal::IdSesi;
 use super::{JendelaTerminal, ruang_sesi::RuangSesi};
@@ -31,6 +32,8 @@ impl RuangSesi {
         id: IdSesi,
         konteks: &mut Context<JendelaTerminal>,
     ) -> impl IntoElement {
+        let tema = crate::tema::PaletTema::dari_konteks(konteks);
+        let warna_seleksi = tema.warna(WARNA_SELEKSI);
         let baris = self.baris_terminal();
         let jumlah_baris = baris.len();
         let baris_motor = self.keadaan.motor.baris_layar();
@@ -93,7 +96,7 @@ impl RuangSesi {
                     let karakter: Vec<char> = teks.chars().collect();
                     for (potongan, latar) in [
                         (&karakter[..mulai], warna_latar),
-                        (&karakter[mulai..selesai], Some(WARNA_SELEKSI)),
+                        (&karakter[mulai..selesai], Some(warna_seleksi)),
                         (&karakter[selesai..], warna_latar),
                     ] {
                         if potongan.is_empty() {
@@ -135,6 +138,10 @@ impl RuangSesi {
 
 impl Render for JendelaTerminal {
     fn render(&mut self, jendela: &mut Window, konteks: &mut Context<Self>) -> impl IntoElement {
+        let tema = crate::tema::PaletTema::dari_konteks(konteks);
+        let warna_aksen = tema.warna(WARNA_AKSEN);
+        let warna_border_kaca = tema.warna(WARNA_BORDER_KACA);
+        let warna_kaca_status = tema.kaca(WARNA_KACA_STATUS);
         self.bangunkan_jadwal_runtime();
         crate::aset::LatarAplikasi::sesuaikan(jendela, konteks);
         let gambar_latar = konteks.global::<crate::aset::LatarAplikasi>().gambar();
@@ -186,25 +193,26 @@ impl Render for JendelaTerminal {
             .child(img(gambar_latar).absolute().inset_0().size_full().object_fit(ObjectFit::Cover))
             .child(div().absolute().inset_0().bg(rgba(warna_lapisan)))
             .child(self.buat_tab_sesi(jendela, konteks));
+        let bahasa = self.pengaturan.bahasa();
         let status_kiri = if self.ruang().keadaan.siklus.menunggu_konfirmasi() {
-            "Apakah input sudah benar?".to_string()
+            bahasa.teks(Kunci::StatusPeriksaInput).to_owned()
         } else {
-            self.ruang().status.clone()
+            teks_status_tampilan(bahasa, &self.ruang().status).into_owned()
         };
         let status_kanan = if self.ruang().sesi.is_none() {
-            "Sesi berakhir"
+            bahasa.teks(Kunci::StatusSesiBerakhir)
         } else if self.ruang().profil_lokal().is_none() {
-            "SSH session"
+            bahasa.teks(Kunci::StatusSsh)
         } else if !self.ruang().mendukung_integrasi_shell() {
-            "Direct shell input"
+            bahasa.teks(Kunci::StatusInputLangsung)
         } else if self.ruang().keadaan.siklus.menunggu_konfirmasi() {
-            "Tekan Y : Ya | N/Esc : Batal"
+            bahasa.teks(Kunci::StatusTombolKonfirmasi)
         } else if self.ruang().keadaan.siklus.berjalan() || self.ruang().keadaan.motor.layar_alternatif_aktif() {
-            "Running - Esc untuk membatalkan"
+            bahasa.teks(Kunci::StatusBerjalan)
         } else if self.ruang().keadaan.siklus.konfirmasi_aktif() {
-            "Toggle Konfirmasi : ON (Tekan F8)"
+            bahasa.teks(Kunci::StatusToggleAktif)
         } else {
-            "Toggle Konfirmasi : OFF (Tekan F8)"
+            bahasa.teks(Kunci::StatusToggleNonaktif)
         };
         let mut halaman = halaman.child(self.buat_panel_terminal(jendela, konteks)).child(
             div()
@@ -218,10 +226,10 @@ impl Render for JendelaTerminal {
                 .justify_between()
                 .gap_2()
                 .border_1()
-                .border_color(rgb(WARNA_BORDER_KACA))
-                .bg(rgba(WARNA_KACA_STATUS))
+                .border_color(rgb(warna_border_kaca))
+                .bg(rgba(warna_kaca_status))
                 .text_size(px(12.0))
-                .text_color(rgb(WARNA_AKSEN))
+                .text_color(rgb(warna_aksen))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(status_kiri))
                 .child(div().flex_shrink_0().overflow_hidden().whitespace_nowrap().child(status_kanan)),
         );
@@ -230,6 +238,9 @@ impl Render for JendelaTerminal {
         }
         if let Some(menu) = &self.menu_profil {
             halaman = halaman.child(self.buat_menu_profil(menu, jendela, konteks));
+        }
+        if self.menu_pengaturan {
+            halaman = halaman.child(self.buat_menu_pengaturan(jendela, konteks));
         }
         if self.edit_nama_tab.is_some() {
             halaman = halaman.child(self.buat_edit_nama_tab(jendela, konteks));

@@ -353,3 +353,380 @@ impl PenyimpananArsip {
         Ok(Some(arsip))
     }
 }
+
+#[cfg(test)]
+mod pengujian {
+    use super::*;
+    #[test]
+    fn pengendali_nonaktif_tidak_membuat_direktori() {
+        let sementara = tempfile::tempdir().unwrap();
+        let akar = sementara.path().join("scrollback");
+        let penyimpanan = PenyimpananArsip::baru(&akar);
+        let hasil = penyimpanan.buat_pengendali_aliran(false, None).unwrap();
+        assert!(hasil.is_none());
+        assert!(!akar.exists());
+    }
+    #[test]
+    fn pengendali_menolak_kapasitas_tidak_valid() {
+        for kapasitas in [None, Some(0), Some(3)] {
+            let sementara = tempfile::tempdir().unwrap();
+            let akar = sementara.path().join("scrollback");
+            let penyimpanan = PenyimpananArsip::baru(&akar);
+            assert!(penyimpanan.buat_pengendali_aliran(true, kapasitas).is_err());
+            assert!(!akar.exists());
+        }
+    }
+    #[test]
+    fn membaca_arsip_sesi_yang_sudah_tersimpan() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("scrollback"));
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let identitas = arsip.direktori().file_name().unwrap().to_str().unwrap().to_owned();
+        arsip.simpan_baris("Baris pertama").unwrap();
+        arsip.simpan_baris("Baris kedua").unwrap();
+        arsip.sinkronkan().unwrap();
+        drop(arsip);
+        let hasil = penyimpanan.baca_baris_terakhir_sesi(&identitas, 10).unwrap();
+        assert_eq!(hasil, vec!["Baris pertama", "Baris kedua"]);
+    }
+    #[test]
+    fn menolak_identitas_arsip_berbahaya() {
+        for identitas in ["", "..", "session-", "../session-123", "session-../../lain", "session-A_B", "session-!"] {
+            assert!(!PenyimpananArsip::identitas_valid(identitas));
+        }
+        assert!(PenyimpananArsip::identitas_valid("session-AbCd1234"));
+    }
+    #[test]
+    fn pembacaan_arsip_tidak_membuat_direktori_hilang() {
+        let sementara = tempfile::tempdir().unwrap();
+        let akar = sementara.path().join("scrollback");
+        let penyimpanan = PenyimpananArsip::baru(&akar);
+        let hasil = penyimpanan.baca_baris_terakhir_sesi("session-TidakAda123", 10);
+        assert!(hasil.is_err());
+        assert!(!akar.exists());
+    }
+    #[test]
+    fn pembacaan_arsip_memisahkan_riwayat_dua_sesi() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("scrollback"));
+        let pertama = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let kedua = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let id_pertama = pertama.direktori().file_name().unwrap().to_str().unwrap().to_owned();
+        let id_kedua = kedua.direktori().file_name().unwrap().to_str().unwrap().to_owned();
+        pertama.simpan_baris("PowerShell").unwrap();
+        kedua.simpan_baris("SSH").unwrap();
+        assert_eq!(penyimpanan.baca_baris_terakhir_sesi(&id_pertama, 10).unwrap(), vec!["PowerShell"]);
+        assert_eq!(penyimpanan.baca_baris_terakhir_sesi(&id_kedua, 10).unwrap(), vec!["SSH"]);
+    }
+    #[test]
+    fn identitas_arsip_sesuai_dengan_direktori_sesi() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("scrollback"));
+        let (pengendali, identitas) = penyimpanan.buat_pengendali_aliran_dengan_id(true, Some(6)).unwrap().unwrap();
+        assert!(identitas.starts_with("session-"));
+        let direktori = penyimpanan.akar().join(&identitas);
+        assert!(direktori.is_dir());
+        assert_eq!(direktori.parent(), Some(penyimpanan.akar()));
+        pengendali.selesaikan().unwrap();
+    }
+    #[test]
+    fn pengendali_valid_membuat_direktori_sesi() {
+        let sementara = tempfile::tempdir().unwrap();
+        let akar = sementara.path().join("scrollback");
+        let penyimpanan = PenyimpananArsip::baru(&akar);
+        let pengendali = penyimpanan.buat_pengendali_aliran(true, Some(6)).unwrap().unwrap();
+        assert!(akar.is_dir());
+        let direktori: Vec<_> = fs::read_dir(&akar).unwrap().map(|hasil| hasil.unwrap().path()).collect();
+        assert_eq!(direktori.len(), 1);
+        assert!(direktori[0].is_dir());
+        assert_eq!(pengendali.sisa_buffer(), 0);
+        pengendali.selesaikan().unwrap();
+    }
+    #[test]
+    fn tidak_membuat_direktori_ketika_nonaktif() {
+        let sementara = tempfile::tempdir().unwrap();
+        let akar = sementara.path().join("scrollback");
+        let penyimpanan = PenyimpananArsip::baru(&akar);
+        assert!(penyimpanan.mulai_sesi(false).unwrap().is_none());
+        assert!(!akar.exists());
+    }
+    #[test]
+    fn setiap_sesi_mempunyai_direktori_sendiri() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("scrollback"));
+        let pertama = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let kedua = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        assert_ne!(pertama.direktori(), kedua.direktori());
+        pertama.simpan_baris("PowerShell").unwrap();
+        kedua.simpan_baris("SSH").unwrap();
+        assert_eq!(pertama.baca_baris_terakhir(1).unwrap(), vec!["PowerShell"]);
+        assert_eq!(kedua.baca_baris_terakhir(1).unwrap(), vec!["SSH"]);
+    }
+    #[test]
+    fn direktori_arsip_tetap_ada_setelah_sesi_dilepaskan() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("scrollback"));
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let jalur = arsip.direktori().to_path_buf();
+        arsip.simpan_baris("Riwayat tersimpan").unwrap();
+        drop(arsip);
+        assert!(jalur.join("scrollback.log").exists());
+    }
+    #[test]
+    fn menolak_direktori_relatif() {
+        let penyimpanan = PenyimpananArsip::baru(PathBuf::from("scrollback"));
+        assert!(penyimpanan.mulai_sesi(true).is_err());
+    }
+}
+
+#[cfg(test)]
+mod pengujian_rentang_terakhir {
+    use super::PenyimpananArsip;
+    use crate::terminal::ArsipRiwayat;
+    fn identitas(arsip: &ArsipRiwayat) -> String {
+        arsip.direktori().file_name().unwrap().to_str().unwrap().to_owned()
+    }
+    #[test]
+    fn membaca_halaman_berdasarkan_offset_dari_akhir() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let id = identitas(&arsip);
+        for indeks in 0..8 {
+            arsip.simpan_baris(&format!("baris-{indeks}")).unwrap();
+        }
+        assert_eq!(penyimpanan.baca_rentang_terakhir_rantai(&id, 0, 3).unwrap(), ["baris-5", "baris-6", "baris-7"]);
+        assert_eq!(penyimpanan.baca_rentang_terakhir_rantai(&id, 2, 3).unwrap(), ["baris-3", "baris-4", "baris-5"]);
+        assert_eq!(penyimpanan.baca_rentang_terakhir_rantai(&id, 7, 3).unwrap(), ["baris-0"]);
+        assert!(penyimpanan.baca_rentang_terakhir_rantai(&id, 8, 3).unwrap().is_empty());
+    }
+    #[test]
+    fn membaca_halaman_melintasi_rantai_arsip() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let lama = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        lama.simpan_baris("awal-0").unwrap();
+        lama.simpan_baris("awal-1").unwrap();
+        let baru = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        baru.simpan_baris("baru-0").unwrap();
+        baru.simpan_baris("baru-1").unwrap();
+        let id_lama = identitas(&lama);
+        let id_baru = identitas(&baru);
+        penyimpanan.simpan_induk_arsip(&id_baru, &id_lama).unwrap();
+        assert_eq!(penyimpanan.baca_rentang_terakhir_rantai(&id_baru, 1, 2).unwrap(), ["awal-1", "baru-0"]);
+    }
+    #[test]
+    fn membaca_halaman_jauh_tanpa_memuat_seluruh_arsip() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let id = identitas(&arsip);
+        let isi: String = (0..10_050).map(|indeks| format!("baris-{indeks:05}\n")).collect();
+        std::fs::write(arsip.direktori().join("scrollback.log"), isi).unwrap();
+        assert_eq!(penyimpanan.baca_rentang_jauh_rantai(&id, 10_048, 2).unwrap(), ["baris-00000", "baris-00001"]);
+        assert_eq!(penyimpanan.baca_rentang_jauh_rantai(&id, 0, 2).unwrap(), ["baris-10048", "baris-10049"]);
+        assert!(penyimpanan.baca_rentang_jauh_rantai(&id, 10_049, 2).is_err());
+        assert!(penyimpanan.baca_rentang_jauh_rantai(&id, usize::MAX, 1).is_err());
+        assert!(penyimpanan.baca_rentang_jauh_rantai(&id, 0, 0).is_err());
+        assert!(penyimpanan.baca_rentang_jauh_rantai(&id, 0, 513).is_err());
+    }
+    #[test]
+    fn halaman_jauh_melintasi_rantai_sesi() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let lama = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let baru = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let id_lama = identitas(&lama);
+        let id_baru = identitas(&baru);
+        let isi: String = (0..10_005).map(|indeks| format!("lama-{indeks:05}\n")).collect();
+        std::fs::write(lama.direktori().join("scrollback.log"), isi).unwrap();
+        baru.simpan_baris("baru-0").unwrap();
+        baru.simpan_baris("baru-1").unwrap();
+        penyimpanan.simpan_induk_arsip(&id_baru, &id_lama).unwrap();
+        assert_eq!(
+            penyimpanan.baca_rentang_jauh_rantai(&id_baru, 2, 3).unwrap(),
+            ["lama-10002", "lama-10003", "lama-10004"]
+        );
+        assert_eq!(penyimpanan.baca_rentang_jauh_rantai(&id_baru, 10_005, 2).unwrap(), ["lama-00000", "lama-00001"]);
+    }
+    #[test]
+    fn menolak_rentang_melebihi_batas() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        assert!(penyimpanan.baca_rentang_terakhir_rantai("session-Sah123", 9_999, 2).is_err());
+        assert!(penyimpanan.baca_rentang_terakhir_rantai("session-Sah123", usize::MAX, 2).is_err());
+        assert!(penyimpanan.baca_rentang_terakhir_rantai("session-Sah123", 0, 10_001).is_err());
+    }
+}
+
+#[cfg(test)]
+mod pengujian_jumlah_rantai {
+    use super::PenyimpananArsip;
+    fn identitas(arsip: &crate::terminal::ArsipRiwayat) -> String {
+        arsip.direktori().file_name().unwrap().to_str().unwrap().to_owned()
+    }
+    #[test]
+    fn menghitung_sesi_dan_seluruh_induk_arsip() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let lama = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        lama.simpan_baris("lama-0").unwrap();
+        lama.simpan_baris("lama-1").unwrap();
+        let baru = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        baru.simpan_baris("baru-0").unwrap();
+        baru.simpan_baris("baru-1").unwrap();
+        let id_lama = identitas(&lama);
+        let id_baru = identitas(&baru);
+        penyimpanan.simpan_induk_arsip(&id_baru, &id_lama).unwrap();
+        assert_eq!(penyimpanan.jumlah_baris_tersedia_rantai(&id_lama).unwrap(), 2);
+        assert_eq!(penyimpanan.jumlah_baris_tersedia_rantai(&id_baru).unwrap(), 4);
+    }
+    #[test]
+    fn pembaca_referensi_membatasi_ukuran_dan_mempertahankan_data() {
+        let sementara = tempfile::tempdir().unwrap();
+        let jalur = sementara.path().join("parent-archive.id");
+        let isi = format!("session-{}\n", "x".repeat(56));
+        std::fs::write(&jalur, &isi).unwrap();
+        assert_eq!(PenyimpananArsip::baca_referensi_induk(&jalur).unwrap(), isi);
+        let berlebih = format!("{isi}X");
+        std::fs::write(&jalur, &berlebih).unwrap();
+        assert!(PenyimpananArsip::baca_referensi_induk(&jalur).is_err());
+        assert_eq!(std::fs::read_to_string(&jalur).unwrap(), berlebih);
+    }
+    #[test]
+    fn identitas_tidak_valid_tidak_membuat_direktori() {
+        let sementara = tempfile::tempdir().unwrap();
+        let akar = sementara.path().join("arsip");
+        let penyimpanan = PenyimpananArsip::baru(&akar);
+        assert!(penyimpanan.jumlah_baris_tersedia_rantai("../rahasia").is_err());
+        assert!(!akar.exists());
+    }
+}
+
+#[cfg(test)]
+mod pengujian_reset_arsip {
+    use std::fs;
+    use super::PenyimpananArsip;
+    #[test]
+    fn membersihkan_sesi_tanpa_menghapus_berkas_lain() {
+        let sementara = tempfile::tempdir().unwrap();
+        let akar = sementara.path().join("arsip");
+        let penyimpanan = PenyimpananArsip::baru(&akar);
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let sesi = arsip.direktori().to_path_buf();
+        arsip.simpan_baris("baris-rahasiaku").unwrap();
+        drop(arsip);
+        fs::write(akar.join("catatan.txt"), "tetap").unwrap();
+        assert_eq!(penyimpanan.hapus_seluruh_sesi_terkelola().unwrap(), 1);
+        assert!(!sesi.exists());
+        assert!(akar.join("catatan.txt").exists());
+        assert_eq!(penyimpanan.hapus_seluruh_sesi_terkelola().unwrap(), 0);
+    }
+    #[test]
+    fn reset_arsip_belum_dibuat_tidak_membuat_direktori() {
+        let sementara = tempfile::tempdir().unwrap();
+        let akar = sementara.path().join("belum-ada");
+        let penyimpanan = PenyimpananArsip::baru(&akar);
+        assert_eq!(penyimpanan.hapus_seluruh_sesi_terkelola().unwrap(), 0);
+        assert!(!akar.exists());
+    }
+    #[test]
+    fn validasi_gagal_tidak_menghapus_sesi_lain() {
+        let sementara = tempfile::tempdir().unwrap();
+        let akar = sementara.path().join("arsip");
+        let penyimpanan = PenyimpananArsip::baru(&akar);
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let sesi = arsip.direktori().to_path_buf();
+        arsip.simpan_baris("penting").unwrap();
+        drop(arsip);
+        fs::create_dir(akar.join("session-TIDAK_VALID")).unwrap();
+        assert!(penyimpanan.hapus_seluruh_sesi_terkelola().is_err());
+        assert!(sesi.exists());
+    }
+}
+
+#[cfg(test)]
+mod pengujian_sinyal_arsip {
+    use super::*;
+    use crate::konfigurasi::{PembacaMetadataArsip, PembacaViewportArsip, PerkembanganMetadataArsip};
+    use crate::terminal::{OpsiPencarian, PembacaPencarianArsip, PenerimaSinyalRuntime, kanal_sinyal_runtime};
+    use std::{future::Future, pin::Pin, sync::mpsc, task::{Context, Poll, Wake, Waker}, time::Duration};
+
+    struct Pembangun(mpsc::Sender<()>);
+    impl Wake for Pembangun {
+        fn wake(self: Arc<Self>) { let _ = self.0.send(()); }
+    }
+    fn tunggu_sinyal(penerima: &mut PenerimaSinyalRuntime) {
+        let (pengirim, bangun) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Pembangun(pengirim)));
+        let mut konteks = Context::from_waker(&waker);
+        let mut tunggu = penerima.tunggu();
+        if Pin::new(&mut tunggu).poll(&mut konteks).is_pending() {
+            bangun.recv_timeout(Duration::from_secs(5)).expect("Worker tidak membangunkan consumer");
+            assert_eq!(Pin::new(&mut tunggu).poll(&mut konteks), Poll::Ready(()));
+        }
+    }
+    fn siapkan() -> (tempfile::TempDir, PenyimpananArsip, String, PenerimaSinyalRuntime) {
+        let sementara = tempfile::tempdir().unwrap();
+        let (pengirim, penerima) = kanal_sinyal_runtime();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path()).dengan_sinyal(Arc::new(OnceLock::from(pengirim)));
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        arsip.simpan_baris("target").unwrap();
+        arsip.sinkronkan().unwrap();
+        let id = arsip.direktori().file_name().unwrap().to_str().unwrap().to_owned();
+        (sementara, penyimpanan, id, penerima)
+    }
+    #[test]
+    fn penulis_membangunkan_setelah_konfirmasi_sukses() {
+        let (_sementara, penyimpanan, id, mut penerima) = siapkan();
+        let arsip = ArsipRiwayat::baru(penyimpanan.akar().join(id)).unwrap();
+        let penulis = PenulisArsip::baru_dengan_sinyal(arsip, penyimpanan.sinyal.clone()).unwrap();
+        let hasil = penulis.kirim_batch_dengan_konfirmasi(vec!["tambahan".to_owned()]).unwrap();
+        tunggu_sinyal(&mut penerima);
+        assert_eq!(hasil.try_recv().unwrap(), Ok(()));
+        penulis.selesaikan().unwrap();
+    }
+    #[test]
+    fn penulis_membangunkan_setelah_konfirmasi_gagal() {
+        let (_sementara, penyimpanan, id, mut penerima) = siapkan();
+        let arsip = ArsipRiwayat::baru(penyimpanan.akar().join(id)).unwrap();
+        let penulis = PenulisArsip::baru_dengan_sinyal(arsip, penyimpanan.sinyal.clone()).unwrap();
+        let hasil = penulis.kirim_batch_dengan_konfirmasi(vec!["tidak\nvalid".to_owned()]).unwrap();
+        tunggu_sinyal(&mut penerima);
+        assert!(hasil.try_recv().unwrap().is_err());
+        assert!(penulis.ambil_kesalahan().is_some());
+        assert!(penulis.selesaikan().is_err());
+    }
+    #[test]
+    fn viewport_membangunkan_setelah_halaman_tersedia() {
+        let (_sementara, penyimpanan, id, mut penerima) = siapkan();
+        let mut pembaca = PembacaViewportArsip::baru(penyimpanan).unwrap();
+        assert!(pembaca.minta(1, &id, 1).unwrap());
+        tunggu_sinyal(&mut penerima);
+        let hasil = pembaca.periksa().unwrap().unwrap();
+        assert_eq!(hasil.nomor, 1);
+        assert_eq!(hasil.baris.unwrap(), vec!["target".to_owned()]);
+    }
+    #[test]
+    fn metadata_membangunkan_setelah_jumlah_tersedia() {
+        let (_sementara, penyimpanan, id, mut penerima) = siapkan();
+        let mut pembaca = PembacaMetadataArsip::baru(penyimpanan).unwrap();
+        assert!(matches!(pembaca.langkah(&id, 1, false).unwrap(), PerkembanganMetadataArsip::Diajukan(_)));
+        tunggu_sinyal(&mut penerima);
+        assert_eq!(
+            pembaca.langkah(&id, 1, false).unwrap(),
+            PerkembanganMetadataArsip::Diterima { generasi: 1, jumlah: 1 }
+        );
+    }
+    #[test]
+    fn pencarian_membangunkan_setelah_hasil_tersedia() {
+        let (_sementara, penyimpanan, id, mut penerima) = siapkan();
+        let mut pembaca = PembacaPencarianArsip::baru(penyimpanan).unwrap();
+        let nomor = pembaca.minta(&id, "target", OpsiPencarian::default()).unwrap();
+        tunggu_sinyal(&mut penerima);
+        let hasil = pembaca.periksa().unwrap().unwrap();
+        assert_eq!(hasil.nomor, nomor);
+        assert!(hasil.kesalahan.is_none());
+        assert_eq!(hasil.hasil.len(), 1);
+    }
+}

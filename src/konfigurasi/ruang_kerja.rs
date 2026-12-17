@@ -143,3 +143,47 @@ impl PanelRuangKerja {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod pengujian_arsip_workspace {
+    use super::*;
+    use crate::terminal::ProfilShell;
+    fn buat_workspace(identitas: Option<&str>) -> RuangKerja {
+        RuangKerja {
+            versi: RuangKerja::VERSI,
+            tab_aktif: 0,
+            tab: vec![TabRuangKerja {
+                nama: "Terminal".to_owned(),
+                panel_aktif: 0,
+                susunan: PanelRuangKerja::Tunggal {
+                    shell: ProfilShell::default_tersedia().unwrap_or_default().into(),
+                    direktori: None,
+                    identitas_arsip: identitas.map(str::to_owned),
+                },
+            }],
+        }
+    }
+    #[test]
+    fn workspace_lama_tanpa_identitas_arsip_tetap_terbaca() {
+        let workspace = buat_workspace(None);
+        let isi = toml::to_string_pretty(&workspace).unwrap();
+        assert!(!isi.contains("archive_id"));
+        let dipulihkan: RuangKerja = toml::from_str(&isi).unwrap();
+        dipulihkan.validasi().unwrap();
+        assert_eq!(dipulihkan, workspace);
+    }
+    #[test]
+    fn identitas_arsip_tersimpan_dalam_workspace() {
+        let workspace = buat_workspace(Some("session-AbCd1234"));
+        workspace.validasi().unwrap();
+        let isi = toml::to_string_pretty(&workspace).unwrap();
+        assert!(isi.contains("archive_id"));
+        let dipulihkan: RuangKerja = toml::from_str(&isi).unwrap();
+        assert_eq!(dipulihkan, workspace);
+    }
+    #[test]
+    fn menolak_identitas_arsip_workspace_berbahaya() {
+        let workspace = buat_workspace(Some("../session-Lain"));
+        assert!(workspace.validasi().is_err());
+    }
+}

@@ -163,3 +163,93 @@ impl super::MotorTerminalVt {
         self.ambil_snapshot(warna_teks, warna_latar).baris.into_iter().map(|b| b.potongan).collect()
     }
 }
+
+#[cfg(test)]
+pub(super) fn uji_snapshot_ascii(kolom: usize, tinggi: usize, dua_baris: bool) -> SnapshotTerminal {
+    let mut baris = Vec::new();
+    for y in 0..tinggi {
+        let isi = if y == 0 {
+            "ABC"
+        } else if y == 1 && dua_baris {
+            "D"
+        } else {
+            ""
+        };
+        let mut sel = Vec::new();
+        for x in 0..kolom {
+            let c = isi.as_bytes().get(x).copied().unwrap_or(b' ');
+            sel.push(SelSnapshot {
+                teks: char::from(c).to_string(),
+                warna_teks: if y == 0 && x < 2 { 0xf7768e } else { 0xabcdef },
+                warna_latar: 0x102030,
+                latar_default: true,
+                tersembunyi: false,
+                lebar_ganda: false,
+                pengisi_lebar_ganda: false,
+            });
+        }
+        let potongan = if y == 0 {
+            vec![("AB", 0xf7768e), ("C", 0xabcdef)]
+        } else if !isi.is_empty() {
+            vec![(isi, 0xabcdef)]
+        } else {
+            Vec::new()
+        };
+        baris.push(BarisSnapshot {
+            teks: isi.to_owned(),
+            potongan: potongan
+                .into_iter()
+                .map(|(teks, warna_teks)| PotonganWarna {
+                    teks: teks.to_owned(),
+                    warna_teks,
+                    warna_latar: 0x102030,
+                    latar_default: true,
+                    tersembunyi: false,
+                })
+                .collect(),
+            sel,
+        });
+    }
+    SnapshotTerminal {
+        kolom,
+        tinggi,
+        posisi_kursor: if dua_baris { (1, 1) } else { (0, 3) },
+        kursor_terlihat: true,
+        baris,
+    }
+}
+
+#[cfg(test)]
+mod rel002a_snapshot_tests {
+    use super::*;
+    #[test]
+    fn rel002a_snapshot_ascii_warna() {
+        let mut motor = WaifujahatVT::baru(8, 3).unwrap();
+        let data = b"\x1b[31mAB\x1b[0mC";
+        motor.terima(data);
+        assert_eq!(motor.ambil_snapshot(0xabcdef, 0x102030), uji_snapshot_ascii(8, 3, false));
+    }
+    #[test]
+    fn rel002a_snapshot_lebar_dan_tanda() {
+        let mut motor = WaifujahatVT::baru(8, 3).unwrap();
+        motor.terima("界e\u{301}".as_bytes());
+        let s = motor.ambil_snapshot(0xffffff, 0);
+        assert_eq!(s.baris[0].teks, "界e\u{301}");
+        assert_eq!(s.baris[0].sel.len(), 8);
+        assert!(s.baris[0].sel[0].lebar_ganda);
+        assert!(s.baris[0].sel[1].pengisi_lebar_ganda);
+        assert_eq!(s.baris[0].sel[1].teks, "");
+        assert_eq!(s.baris[0].sel[2].teks, "e\u{301}");
+    }
+    #[test]
+    fn rel002a_snapshot_rgb_inverse() {
+        let mut motor = WaifujahatVT::baru(8, 3).unwrap();
+        motor.terima(b"\x1b[38;2;1;2;3;7mA\x1b[0m\x1b[?25l");
+        let s = motor.ambil_snapshot(0xffffff, 0x101010);
+        assert_eq!(s.baris[0].sel[0].warna_teks, 0x101010);
+        assert_eq!(s.baris[0].sel[0].warna_latar, 0x010203);
+        assert!(!s.baris[0].sel[0].latar_default);
+        assert!(!s.kursor_terlihat);
+        assert_eq!(s.posisi_kursor, (0, 1));
+    }
+}

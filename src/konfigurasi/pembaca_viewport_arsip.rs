@@ -84,3 +84,138 @@ impl PembacaViewportArsip {
         }
     }
 }
+
+#[cfg(test)]
+mod pengujian {
+    use std::{thread, time::{Duration, Instant}};
+    use super::{HasilPembacaanViewport, PembacaViewportArsip, PenyimpananArsip};
+    fn tunggu_hasil(pembaca: &mut PembacaViewportArsip) -> HasilPembacaanViewport {
+        let batas = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(hasil) = pembaca.periksa().unwrap() {
+                return hasil;
+            }
+            assert!(Instant::now() < batas, "Pembacaan arsip tidak selesai");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[test]
+    fn pembacaan_asinkron_mempertahankan_urutan() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let identitas = arsip.direktori().file_name().unwrap().to_str().unwrap().to_owned();
+        for baris in ["pertama", "kedua", "ketiga"] {
+            arsip.simpan_baris(baris).unwrap();
+        }
+        let mut pembaca = PembacaViewportArsip::baru(penyimpanan).unwrap();
+        assert!(pembaca.minta(7, &identitas, 2).unwrap());
+        let hasil = tunggu_hasil(&mut pembaca);
+        assert_eq!(hasil.nomor, 7);
+        assert_eq!(hasil.baris.unwrap(), ["kedua", "ketiga"]);
+    }
+    #[test]
+    fn permintaan_kedua_menunggu_hasil_pertama() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let identitas = arsip.direktori().file_name().unwrap().to_str().unwrap().to_owned();
+        arsip.simpan_baris("terminal").unwrap();
+        let mut pembaca = PembacaViewportArsip::baru(penyimpanan).unwrap();
+        assert!(pembaca.minta(1, &identitas, 1).unwrap());
+        assert!(!pembaca.minta(2, &identitas, 1).unwrap());
+        let pertama = tunggu_hasil(&mut pembaca);
+        assert_eq!(pertama.nomor, 1);
+        assert_eq!(pertama.baris.unwrap(), ["terminal"]);
+        assert!(pembaca.minta(2, &identitas, 1).unwrap());
+        let kedua = tunggu_hasil(&mut pembaca);
+        assert_eq!(kedua.nomor, 2);
+        assert_eq!(kedua.baris.unwrap(), ["terminal"]);
+    }
+    #[test]
+    fn menolak_identitas_dan_batas_tidak_valid() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let mut pembaca = PembacaViewportArsip::baru(penyimpanan).unwrap();
+        assert!(pembaca.minta(1, "../rahasia", 2).is_err());
+        assert!(pembaca.minta(2, "session-Valid", 0).is_err());
+        assert!(pembaca.minta(3, "session-Valid", 513).is_err());
+    }
+    #[test]
+    fn kegagalan_disk_dikembalikan_sebagai_hasil() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let mut pembaca = PembacaViewportArsip::baru(penyimpanan).unwrap();
+        assert!(pembaca.minta(12, "session-TidakAda", 4).unwrap());
+        let hasil = tunggu_hasil(&mut pembaca);
+        assert_eq!(hasil.nomor, 12);
+        assert!(hasil.baris.is_err());
+    }
+}
+
+#[cfg(test)]
+mod pengujian_halaman {
+    use std::{thread, time::{Duration, Instant}};
+    use super::{HasilPembacaanViewport, PembacaViewportArsip, PenyimpananArsip};
+    use crate::terminal::ArsipRiwayat;
+    fn identitas(arsip: &ArsipRiwayat) -> String {
+        arsip.direktori().file_name().unwrap().to_str().unwrap().to_owned()
+    }
+    fn tunggu(pembaca: &mut PembacaViewportArsip) -> HasilPembacaanViewport {
+        let batas = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(hasil) = pembaca.periksa().unwrap() {
+                return hasil;
+            }
+            assert!(Instant::now() < batas, "Pekerja tidak selesai");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[test]
+    fn membaca_halaman_tengah_dan_terbaru() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let arsip = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        let id = identitas(&arsip);
+        for indeks in 0..6 {
+            arsip.simpan_baris(&format!("baris-{indeks}")).unwrap();
+        }
+        let mut pembaca = PembacaViewportArsip::baru(penyimpanan).unwrap();
+        assert!(pembaca.minta_rentang(1, &id, 2, 2).unwrap());
+        let hasil = tunggu(&mut pembaca);
+        assert_eq!(hasil.nomor, 1);
+        assert_eq!(hasil.baris.unwrap(), ["baris-2", "baris-3"]);
+        assert!(pembaca.minta(2, &id, 2).unwrap());
+        let hasil = tunggu(&mut pembaca);
+        assert_eq!(hasil.nomor, 2);
+        assert_eq!(hasil.baris.unwrap(), ["baris-4", "baris-5"]);
+    }
+    #[test]
+    fn membaca_halaman_melintasi_rantai_sesi() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let lama = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        lama.simpan_baris("lama-0").unwrap();
+        lama.simpan_baris("lama-1").unwrap();
+        let baru = penyimpanan.mulai_sesi(true).unwrap().unwrap();
+        baru.simpan_baris("baru-0").unwrap();
+        baru.simpan_baris("baru-1").unwrap();
+        let id_lama = identitas(&lama);
+        let id_baru = identitas(&baru);
+        penyimpanan.simpan_induk_arsip(&id_baru, &id_lama).unwrap();
+        let mut pembaca = PembacaViewportArsip::baru(penyimpanan).unwrap();
+        assert!(pembaca.minta_rentang(7, &id_baru, 1, 2).unwrap());
+        let hasil = tunggu(&mut pembaca);
+        assert_eq!(hasil.nomor, 7);
+        assert_eq!(hasil.baris.unwrap(), ["lama-1", "baru-0"]);
+    }
+    #[test]
+    fn menolak_offset_dan_batas_tidak_valid() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananArsip::baru(sementara.path().join("arsip"));
+        let mut pembaca = PembacaViewportArsip::baru(penyimpanan).unwrap();
+        assert!(pembaca.minta_rentang(1, "session-Sah123", usize::MAX, 2).is_err());
+        assert!(pembaca.minta_rentang(2, "session-Sah123", usize::MAX - 1, 3).is_err());
+        assert!(pembaca.minta_rentang(3, "session-Sah123", 0, 513).is_err());
+    }
+}

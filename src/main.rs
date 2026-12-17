@@ -16,19 +16,21 @@ use waifujahat_terminal::konfigurasi::{
     PengaturanTerminal, PenyimpanWorkspace, PenyimpananPengaturan, PenyimpananRuangKerja,
 };
 
+use waifujahat_terminal::lokalisasi::{Bahasa, Kunci};
 use waifujahat_terminal::terminal::{ProfilShell, deteksi_distribusi_wsl};
 
 fn main() {
-    match jalankan_argumen() {
+    let bahasa_cli = if env::args_os().nth(1).is_some() { muat_bahasa_cli() } else { Bahasa::default() };
+    match jalankan_argumen(bahasa_cli) {
         Ok(true) => return,
         Ok(false) => {}
         Err(kesalahan) => {
-            eprintln!("Gagal menjalankan perintah : {Error:#}", Error = kesalahan);
+            eprintln!("{}: {kesalahan:#}", bahasa_cli.teks(Kunci::GagalJalankanPerintah));
             std::process::exit(1);
         }
     }
     let pengaturan = muat_pengaturan();
-    let workspace = if pengaturan.pulihkan_workspace { muat_workspace() } else { None };
+    let workspace = if pengaturan.pulihkan_workspace { muat_workspace(pengaturan.bahasa()) } else { None };
     gpui_platform::application().with_assets(aset::AsetAplikasi).run(move |aplikasi: &mut App| {
         let pengaturan_jendela = WindowOptions {
             window_bounds: Some(WindowBounds::centered(
@@ -58,34 +60,39 @@ fn muat_pengaturan() -> PengaturanTerminal {
     match hasil {
         Ok(pengaturan) => pengaturan,
         Err(kesalahan) => {
-            eprintln!("Gagal memuat konfigurasi : {Error:#}", Error = kesalahan);
-            eprintln!("Menggunakan konfigurasi default");
+            eprintln!("{}: {kesalahan:#}", Bahasa::default().teks(Kunci::GagalMuatKonfigurasi));
+            eprintln!("{}", Bahasa::default().teks(Kunci::GunakanKonfigurasiBawaan));
             PengaturanTerminal::default()
         }
     }
 }
 
-fn muat_workspace() -> Option<PenyimpanWorkspace> {
+fn muat_workspace(bahasa: Bahasa) -> Option<PenyimpanWorkspace> {
     let hasil = PenyimpananRuangKerja::bawaan().and_then(PenyimpanWorkspace::baru);
     match hasil {
         Ok(penyimpan) => Some(penyimpan),
         Err(kesalahan) => {
-            eprintln!("Gagal memuat workspace : {kesalahan:#}");
-            eprintln!("Workspace autosave dinonaktifkan");
+            eprintln!("{}: {kesalahan:#}", bahasa.teks(Kunci::GagalMuatWorkspace));
+            eprintln!("{}", bahasa.teks(Kunci::AutosaveNonaktif));
             None
         }
     }
 }
 
-pub(crate) fn jalankan_argumen() -> Result<bool> {
+fn muat_bahasa_cli() -> Bahasa {
+    PenyimpananPengaturan::bawaan().and_then(|penyimpanan| penyimpanan.muat())
+        .map(|pengaturan| pengaturan.bahasa()).unwrap_or_default()
+}
+
+pub(crate) fn jalankan_argumen(bahasa: Bahasa) -> Result<bool> {
     let mut argumen = env::args_os().skip(1);
     let Some(perintah) = argumen.next() else {
         return Ok(false);
     };
-    ensure!(argumen.next().is_none(), "Terlalu banyak argumen");
+    ensure!(argumen.next().is_none(), "{}", bahasa.teks(Kunci::ArgumenBerlebih));
     match perintah.to_str() {
-        Some("--help" | "-h") => tampilkan_bantuan(),
-        Some("--list-shells") => tampilkan_profil_shell(),
+        Some("--help" | "-h") => print!("{}", teks_bantuan(bahasa)),
+        Some("--list-shells") => tampilkan_profil_shell(bahasa),
         Some("--settings-path") => {
             let penyimpanan = PenyimpananPengaturan::bawaan()?;
             println!("{}", penyimpanan.jalur().display());
@@ -93,7 +100,7 @@ pub(crate) fn jalankan_argumen() -> Result<bool> {
         Some("--init-settings") => {
             let penyimpanan = PenyimpananPengaturan::bawaan()?;
             penyimpanan.muat_atau_buat()?;
-            println!("Konfigurasi tersedia : {}", penyimpanan.jalur().display());
+            println!("{}: {}", bahasa.teks(Kunci::KonfigurasiTersedia), penyimpanan.jalur().display());
         }
         Some("--show-settings") => {
             let penyimpanan = PenyimpananPengaturan::bawaan()?;
@@ -103,66 +110,65 @@ pub(crate) fn jalankan_argumen() -> Result<bool> {
         Some("--validate-settings") => {
             let penyimpanan = PenyimpananPengaturan::bawaan()?;
             penyimpanan.muat()?;
-            println!("Konfigurasi valid : {}", penyimpanan.jalur().display());
+            println!("{}: {}", bahasa.teks(Kunci::KonfigurasiValid), penyimpanan.jalur().display());
         }
         _ => {
-            bail!("Argumen tidak dikenal : {}", perintah.to_string_lossy());
+            bail!("{}: {}", bahasa.teks(Kunci::ArgumenTidakDikenal), perintah.to_string_lossy());
         }
     }
     Ok(true)
 }
 
-fn tampilkan_bantuan() {
-    println!("Waifujahat Terminal");
-    println!();
-    println!("Usage : waifujahat-terminal [option]");
-    println!();
-    println!("Options");
-    println!("  --help                Show available commands");
-    println!("  --list-shells         List available shell profiles");
-    println!("  --settings-path       Show configuration file path");
-    println!("  --init-settings       Initialize default settings");
-    println!("  --show-settings       Display terminal settings");
-    println!("  --validate-settings   Validate terminal settings");
+fn teks_bantuan(bahasa: Bahasa) -> String {
+    let mut teks = format!("Waifujahat Terminal\n\n{}: waifujahat-terminal [option]\n\n{}\n",
+        bahasa.teks(Kunci::Penggunaan), bahasa.teks(Kunci::Opsi));
+    for (opsi, kunci) in [
+        ("--help", Kunci::Bantuan), ("--list-shells", Kunci::DaftarShell),
+        ("--settings-path", Kunci::JalurKonfigurasi), ("--init-settings", Kunci::InisialisasiKonfigurasi),
+        ("--show-settings", Kunci::TampilkanKonfigurasi), ("--validate-settings", Kunci::ValidasiKonfigurasi),
+    ] {
+        teks.push_str(&format!("  {opsi:22}{}\n", bahasa.teks(kunci)));
+    }
+    teks
 }
 
-fn muat_pengaturan_shell() -> PengaturanTerminal {
+fn muat_pengaturan_shell(bahasa: Bahasa) -> PengaturanTerminal {
     let hasil = PenyimpananPengaturan::bawaan().and_then(|penyimpanan| {
         if penyimpanan.jalur().try_exists()? { penyimpanan.muat() } else { Ok(PengaturanTerminal::default()) }
     });
     match hasil {
         Ok(pengaturan) => pengaturan,
         Err(kesalahan) => {
-            eprintln!("Gagal memuat konfigurasi : {Error:#}", Error = kesalahan);
-            eprintln!("Menggunakan konfigurasi default");
+            eprintln!("{}: {kesalahan:#}", bahasa.teks(Kunci::GagalMuatKonfigurasi));
+            eprintln!("{}", bahasa.teks(Kunci::GunakanKonfigurasiBawaan));
             PengaturanTerminal::default()
         }
     }
 }
 
-fn tampilkan_profil_shell() {
-    let pengaturan = muat_pengaturan_shell();
+fn tampilkan_profil_shell(bahasa: Bahasa) {
+    let pengaturan = muat_pengaturan_shell(bahasa);
     let daftar = ProfilShell::deteksi_tersedia();
     let profil_default =
         pengaturan.shell_default.pilih_dengan(|profil| daftar.iter().any(|(tersedia, _)| *tersedia == profil));
     println!("Waifujahat Terminal");
     println!();
-    println!("Available shell profiles");
+    println!("{}", bahasa.teks(Kunci::ProfilShellTersedia));
     println!();
     for (profil, lokasi) in &daftar {
         let penanda = if Some(*profil) == profil_default { " [Default]" } else { "" };
         println!("{}{}", profil.nama(), penanda);
-        println!("  Path : {}", lokasi.display());
+        println!("  {}: {}", bahasa.teks(Kunci::Jalur), lokasi.display());
     }
     if daftar.is_empty() {
-        println!("Tidak ada shell yang tersedia");
+        println!("{}", bahasa.teks(Kunci::ShellTidakTersedia));
     }
     println!();
-    println!("WSL distributions");
+    println!("{}", bahasa.teks(Kunci::DistribusiWsl));
     println!();
     match deteksi_distribusi_wsl() {
         Ok(distribusi) if distribusi.is_empty() => {
-            println!("Tidak ada distribusi WSL");
+            println!("{}", bahasa.teks(Kunci::WslTidakTersedia));
         }
         Ok(distribusi) => {
             for nama in distribusi {
@@ -170,7 +176,30 @@ fn tampilkan_profil_shell() {
             }
         }
         Err(kesalahan) => {
-            eprintln!("Gagal mendeteksi WSL : {kesalahan}");
+            eprintln!("{}: {kesalahan}", bahasa.teks(Kunci::GagalDeteksiWsl));
         }
+    }
+}
+
+#[cfg(test)]
+mod pengujian_cli_lokalisasi {
+    use super::*;
+    #[test]
+    fn bantuan_mempertahankan_sintaks_dan_mengikuti_bahasa() {
+        for bahasa in Bahasa::SEMUA {
+            let bantuan = teks_bantuan(bahasa);
+            assert!(bantuan.starts_with("Waifujahat Terminal\n\n"));
+            assert!(bantuan.contains("waifujahat-terminal [option]"));
+            let opsi: Vec<_> = bantuan.lines().filter_map(|baris| baris.trim_start().strip_prefix("--"))
+                .map(|baris| baris.split_whitespace().next().unwrap()).collect();
+            assert_eq!(opsi, ["help", "list-shells", "settings-path", "init-settings", "show-settings", "validate-settings"]);
+            for kunci in [Kunci::Penggunaan, Kunci::Opsi, Kunci::Bantuan, Kunci::DaftarShell, Kunci::JalurKonfigurasi,
+                Kunci::InisialisasiKonfigurasi, Kunci::TampilkanKonfigurasi, Kunci::ValidasiKonfigurasi] {
+                assert!(bantuan.contains(bahasa.teks(kunci)));
+            }
+        }
+        assert!(teks_bantuan(Bahasa::Jepang).contains("使用方法"));
+        assert!(teks_bantuan(Bahasa::Indonesia).contains("Penggunaan"));
+        assert!(teks_bantuan(Bahasa::Inggris).contains("Usage"));
     }
 }

@@ -92,3 +92,57 @@ impl<T> ManajerTab<T> {
         )
     }
 }
+
+#[cfg(test)]
+mod pengujian_identitas_tab_r3 {
+    use super::*;
+    #[test]
+    fn nomor_kosong_digunakan_kembali_tanpa_mengulang_identitas() {
+        let mut manajer = ManajerTab::baru();
+        let pertama = manajer.tambah_tab(1);
+        let kedua = manajer.tambah_tab(2);
+        let ketiga = manajer.tambah_tab(3);
+        let sesi_lama = manajer.ambil_tab(kedua).unwrap().id_aktif();
+        assert_eq!(manajer.tutup_tab(kedua), Some(vec![2]));
+        let baru = manajer.tambah_tab(4);
+        assert!(baru.nilai() > ketiga.nilai());
+        assert_ne!(manajer.ambil_tab(baru).unwrap().id_aktif(), sesi_lama);
+        assert_eq!(manajer.nama_tab(pertama), Some("waifujahat 1"));
+        assert_eq!(manajer.nama_tab(ketiga), Some("waifujahat 3"));
+        assert_eq!(manajer.nama_tab(baru), Some("waifujahat 2"));
+        assert_eq!(manajer.nama_tab(kedua), None);
+    }
+    #[test]
+    fn nama_kustom_dan_nama_pemulihan_tidak_ditimpa() {
+        let mut manajer = ManajerTab::baru();
+        let pertama = manajer.tambah_tab(1);
+        assert!(manajer.ubah_nama_tab(pertama, "Workspace"));
+        let kedua = manajer.tambah_tab(2);
+        assert_eq!(manajer.nama_tab(kedua), Some("waifujahat 1"));
+        assert!(manajer.ubah_nama_tab(kedua, "waifujahat 3"));
+        let ketiga = manajer.tambah_tab(3);
+        let keempat = manajer.tambah_tab(4);
+        let kelima = manajer.tambah_tab(5);
+        assert_eq!(manajer.nama_tab(pertama), Some("Workspace"));
+        assert_eq!(manajer.nama_tab(kedua), Some("waifujahat 3"));
+        assert_eq!(manajer.nama_tab(ketiga), Some("waifujahat 1"));
+        assert_eq!(manajer.nama_tab(keempat), Some("waifujahat 2"));
+        assert_eq!(manajer.nama_tab(kelima), Some("waifujahat 4"));
+    }
+    #[test]
+    fn nomor_tab_berulang_tetap_stabil() {
+        let mut manajer = ManajerTab::baru();
+        let tetap = manajer.tambah_tab(0);
+        let mut id_sebelum = tetap.nilai();
+        for nilai in 1..=100 {
+            let tab = manajer.tambah_tab(nilai);
+            assert!(tab.nilai() > id_sebelum);
+            assert_eq!(manajer.nama_tab(tab), Some("waifujahat 2"));
+            assert_eq!(manajer.tutup_tab(tab), Some(vec![nilai]));
+            assert_eq!(manajer.jumlah_tab(), 1);
+            assert_eq!(manajer.jumlah_sesi(), 1);
+            assert_eq!(manajer.nama_tab(tetap), Some("waifujahat 1"));
+            id_sebelum = tab.nilai();
+        }
+    }
+}

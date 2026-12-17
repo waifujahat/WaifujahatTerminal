@@ -6,4 +6,5 @@
  */
 
 pub mod konfigurasi;
+pub mod lokalisasi;
 pub mod terminal;

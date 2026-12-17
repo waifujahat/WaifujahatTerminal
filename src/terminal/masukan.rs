@@ -176,3 +176,31 @@ impl RiwayatPerintah {
         self.draf.clear();
     }
 }
+
+#[cfg(test)]
+mod pengujian {
+    use super::sandi_tempel;
+    #[test]
+    fn tempel_biasa_menggabungkan_baris() {
+        let hasil = sandi_tempel("baris satu\nbaris dua", false);
+        assert_eq!(hasil, b"baris satu baris dua");
+    }
+    #[test]
+    fn tempel_berbingkai_mempertahankan_baris() {
+        let hasil = sandi_tempel("baris satu\r\nbaris dua", true);
+        assert_eq!(hasil, b"\x1b[200~baris satu\nbaris dua\x1b[201~");
+    }
+    #[test]
+    fn tempel_berbingkai_menghapus_escape() {
+        let hasil = sandi_tempel("awal\x1bakhir", true);
+        assert_eq!(hasil, b"\x1b[200~awalakhir\x1b[201~");
+    }
+    #[test]
+    fn tempel_utf8_dan_urutan_normalisasi() {
+        let teks = "é\r\n\r\x1b\n界\x1b[201~";
+        assert_eq!(sandi_tempel(teks, false), "é  \x1b 界\x1b[201~".as_bytes());
+        assert_eq!(sandi_tempel(teks, true), "\x1b[200~é\n\n\n界[201~\x1b[201~".as_bytes());
+        assert!(sandi_tempel("", false).is_empty());
+        assert_eq!(sandi_tempel("", true), b"\x1b[200~\x1b[201~");
+    }
+}

@@ -16,3 +16,17 @@ The public terminal surface is defined in `src/terminal/mod.rs`. These names ide
 The native ConPTY backend uses Windows bindings; the GPUI interface is not a standalone standard-library implementation.
 
 No crate split or public API rename is required for this boundary. Dependency topology and runtime behavior are intentionally preserved.
+
+## Settings and localization
+
+| Boundary | Implementation anchor | Responsibility |
+| --- | --- | --- |
+| Configuration | `src/konfigurasi/pengaturan.rs` | TOML settings, defaults, input validation and effective application preferences |
+| Settings interface | `src/tampilan/menu_pengaturan.rs` | Language selection, wallpaper import, appearance reset and hexadecimal theme color input |
+| Localization | `src/lokalisasi/mod.rs`, `src/lokalisasi/kunci.rs`, `src/lokalisasi/status.rs`, `src/lokalisasi/dialog.rs` | Typed application messages, locale resolution, status and dialog text |
+| Locale catalogs | `src/lokalisasi/en_us.rs`, `id_id.rs`, `ja_jp.rs`, `zh_cn.rs`, `es_es.rs` | Language-specific application strings |
+| Appearance | `src/tema.rs`, `src/aset.rs` | Theme palette and application background resources |
+
+Language selection applies to application-owned messages independently of terminal byte streams. Shell output, OS diagnostics and external application content are not translated by the terminal engine. A locale catalog is not proof of complete graphical font coverage or native-language acceptance.
+
+See [configuration](CONFIGURATION.md) for user-facing settings.

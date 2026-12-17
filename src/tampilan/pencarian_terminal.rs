@@ -5,6 +5,7 @@
  * Purpose: Manages pane-local search input and navigation
  */
 
+use waifujahat_terminal::lokalisasi::Kunci;
 use gpui::{Context, CursorStyle, KeyDownEvent, MouseButton, Window, div, prelude::*, px, rgb};
 use waifujahat_terminal::konfigurasi::PenyimpananArsip;
 use waifujahat_terminal::terminal::{
@@ -298,6 +299,11 @@ impl JendelaTerminal {
         aktif: bool,
         konteks: &mut Context<Self>,
     ) -> impl IntoElement {
+        let tema = crate::tema::PaletTema::dari_konteks(konteks);
+        let warna_aksen = tema.warna(WARNA_AKSEN);
+        let warna_bilah_pencarian = tema.warna(WARNA_BILAH_PENCARIAN);
+        let warna_hover_pencarian = tema.warna(WARNA_HOVER_PENCARIAN);
+        let bahasa = konteks.try_global::<super::PengaturanAplikasi>().map(|global| global.0.bahasa()).unwrap_or_default();
         div()
             .id(format!("pencarian-{label}-{}", id.nilai()))
             .h(px(TINGGI_TOMBOL_PENCARIAN))
@@ -307,11 +313,16 @@ impl JendelaTerminal {
             .items_center()
             .justify_center()
             .rounded_sm()
-            .bg(rgb(if aktif { WARNA_HOVER_PENCARIAN } else { WARNA_BILAH_PENCARIAN }))
+            .bg(rgb(if aktif { warna_hover_pencarian } else { warna_bilah_pencarian }))
             .cursor(CursorStyle::PointingHand)
-            .text_color(rgb(WARNA_AKSEN))
-            .hover(|gaya| gaya.bg(rgb(WARNA_HOVER_PENCARIAN)))
-            .child(label)
+            .text_color(rgb(warna_aksen))
+            .hover(move |gaya| gaya.bg(rgb(warna_hover_pencarian)))
+            .child(match label {
+                "All" => bahasa.teks(Kunci::CariSemua),
+                "Screen" => bahasa.teks(Kunci::CariLayar),
+                "History" => bahasa.teks(Kunci::CariRiwayat),
+                _ => label,
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 konteks.listener(move |terminal, _, jendela, konteks| {
@@ -384,6 +395,10 @@ impl JendelaTerminal {
         }
     }
     pub(super) fn buat_bilah_pencarian(&self, id: IdSesi, konteks: &mut Context<Self>) -> impl IntoElement {
+        let tema = crate::tema::PaletTema::dari_konteks(konteks);
+        let warna_aksen = tema.warna(WARNA_AKSEN);
+        let warna_border_kaca = tema.warna(WARNA_BORDER_KACA);
+        let warna_kaca_pencarian = tema.kaca(WARNA_KACA_PENCARIAN);
         let ruang = self.manajer.ambil(id).expect("Sesi panel tidak tersedia");
         let jumlah_disk = ruang.pencarian.hasil_arsip.len();
         let jumlah = ruang.pencarian.hasil.jumlah() + jumlah_disk;
@@ -397,23 +412,25 @@ impl JendelaTerminal {
         let cakupan = ruang.pencarian.cakupan;
         let opsi = ruang.pencarian.opsi;
         let regex_tidak_valid = ruang.pencarian.hasil.kesalahan().is_some();
+        let bahasa = self.pengaturan.bahasa();
+        let disk = bahasa.teks(Kunci::ArsipDisk);
         let status_hasil = if regex_tidak_valid {
-            "Invalid regex".to_string()
+            bahasa.teks(Kunci::RegexTidakValid).to_string()
         } else if ruang.pencarian.kesalahan_arsip.is_some() {
-            format!("{aktif}/{jumlah} | Disk error")
+            format!("{aktif}/{jumlah} | {}", bahasa.teks(Kunci::ArsipDiskGagal))
         } else if ruang.pencarian.mencari_arsip {
-            format!("{aktif}/{jumlah} | Disk ...")
+            format!("{aktif}/{jumlah} | {disk} ...")
         } else if ruang.pencarian.hasil_arsip_dibatasi {
-            format!("{aktif}/{jumlah} | Disk {}+", ruang.pencarian.hasil_arsip.len())
+            format!("{aktif}/{jumlah} | {disk} {}+", ruang.pencarian.hasil_arsip.len())
         } else if !ruang.pencarian.hasil_arsip.is_empty() {
-            format!("{aktif}/{jumlah} | Disk {}", ruang.pencarian.hasil_arsip.len())
+            format!("{aktif}/{jumlah} | {disk} {}", ruang.pencarian.hasil_arsip.len())
         } else {
             format!("{aktif}/{jumlah}")
         };
         let kata_kosong = ruang.pencarian.kata.is_empty();
-        let kata = if kata_kosong { "Search".to_string() } else { ruang.pencarian.kata.clone() };
+        let kata = if kata_kosong { bahasa.teks(Kunci::Cari).to_string() } else { ruang.pencarian.kata.clone() };
         let teks_pencarian = if self.manajer.id_panel_aktif() == Some(id) && ruang.pencarian.input_aktif {
-            let kursor = div().w(px(1.0)).h(px(15.0)).flex_shrink_0().bg(rgb(WARNA_AKSEN));
+            let kursor = div().w(px(1.0)).h(px(15.0)).flex_shrink_0().bg(rgb(warna_aksen));
             if kata_kosong {
                 div().flex().items_center().gap_1().child(kursor)
             } else {
@@ -462,11 +479,11 @@ impl JendelaTerminal {
                     .child(teks_pencarian),
             )
             .child(
-                div().flex_shrink_0().text_xs().text_color(rgb(WARNA_AKSEN)).child(
+                div().flex_shrink_0().text_xs().text_color(rgb(warna_aksen)).child(
                     div()
                         .flex_shrink_0()
                         .text_xs()
-                        .text_color(rgb(if regex_tidak_valid { WARNA_ERROR_PENCARIAN } else { WARNA_AKSEN }))
+                        .text_color(rgb(if regex_tidak_valid { WARNA_ERROR_PENCARIAN } else { warna_aksen }))
                         .child(status_hasil),
                 ),
             )
@@ -482,9 +499,9 @@ impl JendelaTerminal {
             .flex()
             .flex_col()
             .p_1()
-            .bg(gpui::rgba(WARNA_KACA_PENCARIAN))
+            .bg(gpui::rgba(warna_kaca_pencarian))
             .border_1()
-            .border_color(rgb(WARNA_BORDER_KACA))
+            .border_color(rgb(warna_border_kaca))
             .child(baris_utama);
         if lanjutan {
             bilah = bilah
@@ -544,5 +561,29 @@ impl JendelaTerminal {
                 }
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod pengujian_navigasi_terpadu {
+    use super::indeks_navigasi_terpadu;
+    #[test]
+    fn navigasi_disk_dan_ram_melingkar() {
+        assert_eq!(indeks_navigasi_terpadu(2, 3, None, Some(0), true), Some(1));
+        assert_eq!(indeks_navigasi_terpadu(2, 3, Some(1), None, false), Some(2));
+        assert_eq!(indeks_navigasi_terpadu(2, 3, None, Some(2), false), Some(0));
+        assert_eq!(indeks_navigasi_terpadu(2, 3, Some(0), None, true), Some(4));
+    }
+    #[test]
+    fn navigasi_hanya_disk_dan_hanya_ram() {
+        assert_eq!(indeks_navigasi_terpadu(3, 0, None, None, false), Some(0));
+        assert_eq!(indeks_navigasi_terpadu(3, 0, Some(0), None, true), Some(2));
+        assert_eq!(indeks_navigasi_terpadu(0, 2, None, Some(0), false), Some(1));
+        assert_eq!(indeks_navigasi_terpadu(0, 2, None, Some(1), false), Some(0));
+    }
+    #[test]
+    fn menolak_indeks_lama_dan_hasil_kosong() {
+        assert_eq!(indeks_navigasi_terpadu(0, 0, None, None, false), None);
+        assert_eq!(indeks_navigasi_terpadu(2, 0, Some(5), None, false), Some(0));
     }
 }

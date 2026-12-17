@@ -10,6 +10,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use crate::terminal::{ProfilShell, ProfilSsh};
 use super::DaftarProfilSsh;
+use crate::lokalisasi::Bahasa;
 
 const BATAS_NAMA_FONT: usize = 128;
 const UKURAN_FONT_MINIMUM: f32 = 8.0;
@@ -78,6 +79,10 @@ pub struct PengaturanTerminal {
     pub opasitas: Option<f32>,
     #[serde(rename = "wallpaper", skip_serializing_if = "Option::is_none")]
     pub gambar_latar: Option<PathBuf>,
+    #[serde(rename = "theme_color", skip_serializing_if = "Option::is_none")]
+    pub warna_tema: Option<String>,
+    #[serde(rename = "language", skip_serializing_if = "Option::is_none")]
+    pub bahasa_pilihan: Option<String>,
     #[serde(rename = "scrollback", skip_serializing_if = "Option::is_none")]
     pub batas_riwayat: Option<usize>,
     #[serde(rename = "persistent_scrollback")]
@@ -96,6 +101,8 @@ impl Default for PengaturanTerminal {
             tinggi_jendela: 630,
             opasitas: None,
             gambar_latar: None,
+            warna_tema: None,
+            bahasa_pilihan: None,
             batas_riwayat: None,
             arsip_riwayat_aktif: false,
             konfirmasi_aktif: true,
@@ -121,6 +128,7 @@ impl PengaturanTerminal {
     pub const UKURAN_FONT_DEFAULT: f32 = 14.0;
     pub const TINGGI_BARIS_DEFAULT: f32 = 18.0;
     pub const ALFA_LATAR_DEFAULT: u8 = 0xb3;
+    pub fn bahasa(&self) -> Bahasa { self.bahasa_pilihan.as_deref().map(Bahasa::dari_kode_atau_bawaan).unwrap_or_default() }
     pub fn profil_ssh_default<'a>(&self, daftar: &'a DaftarProfilSsh) -> Option<&'a ProfilSsh> {
         daftar.cari(self.ssh_default.as_deref()?)
     }
@@ -173,7 +181,15 @@ impl PengaturanTerminal {
         let jumlah = (jarak / tinggi_baris).round() as isize;
         if jumlah == 0 { jarak.signum() as isize } else { jumlah }
     }
+    pub fn uraikan_warna_tema(teks: &str) -> Option<u32> {
+        let hex = teks.strip_prefix('#')?;
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+        u32::from_str_radix(hex, 16).ok()
+    }
     pub fn validasi(&self) -> Result<()> {
+        if let Some(warna) = &self.warna_tema {
+            ensure!(Self::uraikan_warna_tema(warna).is_some(), "theme_color harus menggunakan format #RRGGBB");
+        }
         ensure!(
             !self.ssh_auto_connect || self.ssh_default.is_some(),
             "ssh_auto_connect memerlukan default_ssh_profile"
@@ -225,5 +241,104 @@ impl PengaturanTerminal {
             ensure!(format_valid, "wallpaper harus menggunakan format JPG, JPEG atau PNG");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod pengujian {
+    use super::PengaturanTerminal;
+    #[test]
+    fn arsip_riwayat_nonaktif_secara_default() {
+        let pengaturan = PengaturanTerminal::default();
+        assert!(!pengaturan.arsip_riwayat_aktif);
+        assert!(!pengaturan.pulihkan_workspace);
+    }
+    #[test]
+    fn konfigurasi_lama_tetap_kompatibel() {
+        let isi = r#"
+default_shell = "cmd"
+scrollback = 100000
+"#;
+        let pengaturan: PengaturanTerminal = toml::from_str(isi).unwrap();
+        assert_eq!(pengaturan.batas_riwayat, Some(100_000));
+        assert!(!pengaturan.arsip_riwayat_aktif);
+        assert!(!pengaturan.pulihkan_workspace);
+        assert!(pengaturan.validasi().is_ok());
+    }
+    #[test]
+    fn pengaturan_arsip_dapat_disimpan_dan_dimuat() {
+        let pengaturan = PengaturanTerminal { arsip_riwayat_aktif: true, ..PengaturanTerminal::default() };
+        let isi = toml::to_string(&pengaturan).unwrap();
+        assert!(isi.contains("persistent_scrollback = true"));
+        let hasil: PengaturanTerminal = toml::from_str(&isi).unwrap();
+        assert!(hasil.arsip_riwayat_aktif);
+        assert_eq!(hasil, pengaturan);
+    }
+    #[test]
+    fn pemulihan_workspace_dapat_diaktifkan() {
+        let pengaturan = PengaturanTerminal { pulihkan_workspace: true, ..PengaturanTerminal::default() };
+        let isi = toml::to_string(&pengaturan).unwrap();
+        assert!(isi.contains("restore_workspace = true"));
+        let hasil: PengaturanTerminal = toml::from_str(&isi).unwrap();
+        assert!(hasil.pulihkan_workspace);
+        assert_eq!(hasil, pengaturan);
+    }
+    #[test]
+    fn pemulihan_workspace_dinonaktifkan_dengan_pengaturan_lama() {
+        let pengaturan: PengaturanTerminal = toml::from_str("confirmation = false").unwrap();
+        assert!(!pengaturan.pulihkan_workspace);
+    }
+}
+
+#[cfg(test)]
+mod pengujian_tema {
+    use super::PengaturanTerminal;
+    #[test]
+    fn warna_tema_menerima_hex_enam_digit() {
+        for (teks, rgb) in [("#000000", 0), ("#ffffff", 0xffffff), ("#Bc9aFf", 0xbc9aff)] {
+            assert_eq!(PengaturanTerminal::uraikan_warna_tema(teks), Some(rgb));
+        }
+        for teks in ["", "ABCDEF", "#abc", "#12345678", "#00GGFF", " #123456", "#123456 ", "#１２３"] {
+            assert_eq!(PengaturanTerminal::uraikan_warna_tema(teks), None);
+        }
+    }
+    #[test]
+    fn warna_tema_kompatibel_dan_terpersistensi() {
+        let lama: PengaturanTerminal = toml::from_str("confirmation = false").unwrap();
+        assert_eq!(lama.warna_tema, None);
+        assert!(!toml::to_string(&lama).unwrap().contains("theme_color"));
+        let baru = PengaturanTerminal { warna_tema: Some("#00D9FF".into()), ..lama.clone() };
+        baru.validasi().unwrap();
+        let hasil: PengaturanTerminal = toml::from_str(&toml::to_string(&baru).unwrap()).unwrap();
+        assert_eq!(hasil, baru);
+        assert!(PengaturanTerminal { warna_tema: Some("#bad".into()), ..lama }.validasi().is_err());
+    }
+}
+
+#[cfg(test)]
+mod pengujian_bahasa {
+    use super::{Bahasa, PengaturanTerminal};
+    use crate::konfigurasi::PenyimpananPengaturan;
+    #[test]
+    fn bahasa_konfigurasi_lama_dan_fallback() {
+        let lama: PengaturanTerminal = toml::from_str("confirmation = false").unwrap();
+        assert_eq!(lama.bahasa(), Bahasa::Inggris);
+        assert!(!toml::to_string(&lama).unwrap().contains("language"));
+        let asing: PengaturanTerminal = toml::from_str("language = \"xx-XX\"").unwrap();
+        assert_eq!(asing.bahasa(), Bahasa::Inggris);
+        assert!(asing.validasi().is_ok());
+    }
+    #[test]
+    fn bahasa_penyimpanan_mempertahankan_tampilan() {
+        let direktori = tempfile::tempdir().unwrap();
+        let penyimpan = PenyimpananPengaturan::baru(direktori.path().join("settings.toml"));
+        let mut pengaturan = PengaturanTerminal { warna_tema: Some("#00D9FF".into()), konfirmasi_aktif: false, ..Default::default() };
+        for bahasa in Bahasa::SEMUA {
+            pengaturan.bahasa_pilihan = Some(bahasa.kode().into());
+            penyimpan.simpan(&pengaturan).unwrap();
+            let hasil = penyimpan.muat().unwrap();
+            assert_eq!(hasil.bahasa(), bahasa);
+            assert_eq!(hasil, pengaturan);
+        }
     }
 }

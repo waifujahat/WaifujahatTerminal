@@ -8,6 +8,7 @@
 use std::time::{Duration, Instant};
 use gpui::{AppContext, Context};
 use waifujahat_terminal::konfigurasi::{PerkembanganMetadataArsip, PerkembanganViewportArsip};
+use waifujahat_terminal::lokalisasi::{JenisStatusKritis, PesanDialog};
 use waifujahat_terminal::terminal::HasilOutputArsip;
 use waifujahat_terminal::terminal::{
     PenandaShell, PesanTerminal, ProsesTerminal, SesiTerminal, StatusProsesTerminal, cari_shell_turunan,
@@ -372,7 +373,7 @@ impl RuangSesi {
                             }
                         }
                     }
-                    if !self.penutupan_tab_gagal && !self.status.starts_with("Gagal membaca PTY:") {
+                    if !self.penutupan_tab_gagal && JenisStatusKritis::dari_status(&self.status) != Some(JenisStatusKritis::BacaPty) {
                         self.status = format!("Sesi {} telah berakhir", self.jenis.nama());
                     }
                     self.keadaan.motor.selesai();
@@ -531,8 +532,7 @@ impl JendelaTerminal {
                     ruang.status = pesan;
                     berubah = true;
                 }
-                None if ruang.status.starts_with("Pengarsipan menunggu retry:")
-                    || ruang.status == "Finalisasi arsip belum selesai setelah 10 detik" =>
+                None if JenisStatusKritis::dari_status(&ruang.status).is_some_and(JenisStatusKritis::peringatan_arsip) =>
                 {
                     ruang.status = if tugas_arsip_berjalan {
                         "Finalisasi arsip sedang berlangsung".to_owned()
@@ -590,7 +590,7 @@ impl JendelaTerminal {
             if let Some(pesan) = self.kesalahan_penyelesaian_arsip.as_deref() {
                 self.penutupan_simpan_berjalan = false;
                 self.awal_penutupan_simpan = None;
-                self.pesan_penutupan = Some(format!("Finalisasi arsip gagal: {pesan}. Workspace tidak ditutup."));
+                self.pesan_penutupan = Some(PesanDialog::FinalisasiGagal(pesan.to_owned()));
                 berubah = true;
             } else if selesai {
                 match self.simpan_workspace_akhir() {
@@ -601,14 +601,14 @@ impl JendelaTerminal {
                         if let Err(kesalahan) = konteks.update_window(jendela, |_, jendela, _| jendela.remove_window())
                         {
                             self.pesan_penutupan =
-                                Some(format!("Workspace tersimpan, tetapi jendela gagal ditutup: {kesalahan:#}"));
+                                Some(PesanDialog::JendelaGagalTutup(format!("{kesalahan:#}")));
                             berubah = true;
                         }
                     }
                     Err(kesalahan) => {
                         self.penutupan_simpan_berjalan = false;
                         self.awal_penutupan_simpan = None;
-                        self.pesan_penutupan = Some(format!("Gagal menyimpan workspace akhir: {kesalahan:#}"));
+                        self.pesan_penutupan = Some(PesanDialog::SimpanAkhirGagal(format!("{kesalahan:#}")));
                         berubah = true;
                     }
                 }
@@ -616,7 +616,7 @@ impl JendelaTerminal {
                 self.penutupan_simpan_berjalan = false;
                 self.awal_penutupan_simpan = None;
                 self.pesan_penutupan =
-                    Some("Penutupan belum selesai setelah 20 detik. Arsip tetap dipertahankan.".to_owned());
+                    Some(PesanDialog::Timeout);
                 berubah = true;
             }
         }
@@ -627,5 +627,331 @@ impl JendelaTerminal {
             konteks.notify();
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod pengujian_archive_mutation_barrier {
+    use std::{path::Path, thread};
+    use super::*;
+    use waifujahat_terminal::konfigurasi::PengaturanTerminal;
+    use waifujahat_terminal::terminal::{
+        ArsipRiwayat, JenisSesiTerminal, KeadaanSesi, PengarsipSesi, PengendaliArsip, PengendaliOutputArsip,
+        PenulisArsip, ProfilShell,
+    };
+    fn buat_ruang_tanpa_pty() -> RuangSesi {
+        let mut ruang = RuangSesi::dari_hasil_sesi(
+            JenisSesiTerminal::Lokal(ProfilShell::default()),
+            &PengaturanTerminal::default(),
+            Err(anyhow::anyhow!("Sesi pengujian tanpa PTY")),
+        );
+        ruang.keadaan = KeadaanSesi::baru_dengan_pengaturan(40, 3, false, Some(6));
+        ruang.ukuran_pty = (40, 3);
+        ruang.ukuran_terakhir_diminta = None;
+        ruang
+    }
+    #[test]
+    fn antrean_melebihi_anggaran_dilanjutkan_tanpa_output_baru() {
+        let mut ruang = buat_ruang_tanpa_pty();
+        for _ in 0..64 {
+            ruang.antrean_pesan.tunda(PesanTerminal::Keluaran(b"\rA".to_vec()));
+        }
+        ruang.antrean_pesan.tunda(PesanTerminal::Keluaran(b"\rB".to_vec()));
+        assert_eq!(ruang.periksa_keluaran(false, None), (true, true));
+        assert!(ruang.antrean_pesan.ada_tertunda());
+        assert!(ruang.keadaan.motor.semua_baris().iter().any(|baris| baris.starts_with('A')));
+        assert_eq!(ruang.periksa_keluaran(false, None), (true, false));
+        assert!(!ruang.antrean_pesan.ada_tertunda());
+        assert!(ruang.keadaan.motor.semua_baris().iter().any(|baris| baris.starts_with('B')));
+    }
+    #[test]
+    fn antrean_kosong_sebelum_anggaran_habis_tidak_melanjutkan() {
+        let mut ruang = buat_ruang_tanpa_pty();
+        for _ in 0..63 {
+            ruang.antrean_pesan.tunda(PesanTerminal::Keluaran(b"\rA".to_vec()));
+        }
+        assert_eq!(ruang.periksa_keluaran(false, None), (true, false));
+        assert!(!ruang.antrean_pesan.ada_tertunda());
+        assert_eq!(ruang.periksa_keluaran(false, None), (false, false));
+    }
+    #[test]
+    fn anggaran_tepat_habis_hanya_memerlukan_satu_putaran_kosong() {
+        let mut ruang = buat_ruang_tanpa_pty();
+        for _ in 0..64 {
+            ruang.antrean_pesan.tunda(PesanTerminal::Keluaran(b"\rA".to_vec()));
+        }
+        assert_eq!(ruang.periksa_keluaran(false, None), (true, true));
+        assert!(!ruang.antrean_pesan.ada_tertunda());
+        assert_eq!(ruang.periksa_keluaran(false, None), (false, false));
+    }
+    fn buat_ruang(direktori: &Path) -> RuangSesi {
+        let mut ruang = buat_ruang_tanpa_pty();
+        let arsip = ArsipRiwayat::baru(direktori).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        let pengarsip = PengarsipSesi::baru(PengendaliArsip::baru(penulis));
+        ruang.pengendali_arsip = Some(PengendaliOutputArsip::baru(pengarsip, 6).unwrap());
+        ruang.keadaan.terima(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\n");
+        assert_eq!(ruang.keadaan.motor.jumlah_baris_riwayat(), 4);
+        ruang
+    }
+    fn mulai_batch(ruang: &mut RuangSesi) {
+        let pengendali = ruang.pengendali_arsip.as_mut().unwrap();
+        assert_eq!(pengendali.langkah(&mut ruang.keadaan).unwrap(), HasilOutputArsip::MenungguArsip,);
+        assert!(!ruang.mutasi_grid_diizinkan());
+    }
+    fn tunggu_konfirmasi(ruang: &mut RuangSesi) -> HasilOutputArsip {
+        let batas = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < batas, "Acknowledgment arsip tidak diterima",);
+            let hasil = ruang.pengendali_arsip.as_mut().unwrap().langkah(&mut ruang.keadaan).unwrap();
+            if hasil != HasilOutputArsip::MenungguArsip {
+                return hasil;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    #[test]
+    fn resize_tertunda_tidak_mengubah_grid_atau_ukuran_pty() {
+        let direktori = tempfile::tempdir().unwrap();
+        let mut ruang = buat_ruang(direktori.path());
+        mulai_batch(&mut ruang);
+        let generasi = ruang.keadaan.motor.generasi_riwayat();
+        let sebelum = ruang.keadaan.motor.semua_baris();
+        for ukuran in [(20, 3), (30, 4), (50, 5)] {
+            assert!(!ruang.sesuaikan_ukuran_panel(ukuran));
+        }
+        assert_eq!(ruang.keadaan.motor.ukuran(), (40, 3));
+        assert_eq!(ruang.ukuran_pty, (40, 3));
+        assert_eq!(ruang.ukuran_terakhir_diminta, None);
+        assert_eq!(ruang.keadaan.motor.generasi_riwayat(), generasi);
+        assert_eq!(ruang.keadaan.motor.semua_baris(), sebelum);
+        assert_eq!(tunggu_konfirmasi(&mut ruang), HasilOutputArsip::ArsipTersimpan(2),);
+        assert!(ruang.mutasi_grid_diizinkan());
+        assert!(ruang.sesuaikan_ukuran_panel((50, 5)));
+        assert_eq!(ruang.keadaan.motor.ukuran(), (50, 5));
+        assert_eq!(ruang.ukuran_pty, (50, 5));
+        assert_eq!(ruang.ukuran_terakhir_diminta, Some((50, 5)));
+        ruang.pengendali_arsip.take().unwrap().selesaikan().unwrap();
+    }
+    #[test]
+    fn polling_menerapkan_resize_terbaru_tanpa_duplikasi_riwayat() {
+        let direktori = tempfile::tempdir().unwrap();
+        let mut ruang = buat_ruang(direktori.path());
+        assert!(ruang.keadaan.motor.cadangkan_riwayat_sebelum_output(64));
+        ruang.keadaan.terima(b"seven\r\neight\r\n");
+        assert_eq!(ruang.keadaan.motor.jumlah_baris_riwayat(), 6);
+        let pengendali = ruang.pengendali_arsip.as_mut().unwrap();
+        assert!(pengendali.terima_buffer(b"nine\r\n".to_vec()).unwrap());
+        mulai_batch(&mut ruang);
+        assert!(!ruang.sesuaikan_ukuran_panel((20, 3)));
+        assert!(!ruang.sesuaikan_ukuran_panel((25, 3)));
+        let batas = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < batas, "Polling arsip melewati batas pengujian",);
+            ruang.periksa_keluaran(true, Some((30, 3)));
+            let pengendali = ruang.pengendali_arsip.as_ref().unwrap();
+            assert!(pengendali.kesalahan().is_none(), "Archive mutation barrier gagal: {:?}", pengendali.kesalahan(),);
+            if !pengendali.ada_pekerjaan_tertunda() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(ruang.keadaan.motor.ukuran(), (30, 3));
+        assert_eq!(ruang.ukuran_pty, (30, 3));
+        assert_eq!(ruang.ukuran_terakhir_diminta, Some((30, 3)),);
+        ruang.pengendali_arsip.take().unwrap().selesaikan().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let mut seluruh = arsip.baca_baris_terakhir(100).unwrap();
+        seluruh.extend(ruang.keadaan.motor.semua_baris());
+        while seluruh.last().is_some_and(String::is_empty) {
+            seluruh.pop();
+        }
+        assert_eq!(seluruh, vec!["one", "two", "three", "four", "five", "six", "seven", "eight", "nine",],);
+    }
+    #[test]
+    fn timeout_sinkronisasi_menunggu_acknowledgment_arsip() {
+        let direktori = tempfile::tempdir().unwrap();
+        let mut ruang = buat_ruang(direktori.path());
+        ruang.keadaan.terima(b"\x1b[?2026h");
+        ruang.keadaan.terima(b"output tertunda");
+        assert!(ruang.keadaan.motor.sinkronisasi_output_aktif());
+        mulai_batch(&mut ruang);
+        let generasi = ruang.keadaan.motor.generasi_riwayat();
+        let sebelum = ruang.keadaan.motor.semua_baris();
+        let sekarang = Instant::now() + Duration::from_secs(10);
+        assert!(!ruang.periksa_timeout_grid(sekarang));
+        assert_eq!(ruang.keadaan.motor.generasi_riwayat(), generasi);
+        assert_eq!(ruang.keadaan.motor.semua_baris(), sebelum);
+        assert!(ruang.keadaan.motor.sinkronisasi_output_aktif());
+        assert_eq!(tunggu_konfirmasi(&mut ruang), HasilOutputArsip::ArsipTersimpan(2),);
+        assert!(ruang.periksa_timeout_grid(sekarang));
+        assert!(!ruang.keadaan.motor.sinkronisasi_output_aktif());
+        assert!(ruang.keadaan.motor.semua_baris().iter().any(|baris| baris.contains("output tertunda")),);
+        ruang.pengendali_arsip.take().unwrap().selesaikan().unwrap();
+    }
+    #[test]
+    fn barrier_terisolasi_antar_sesi_dan_tidak_mengunci_fallback() {
+        let direktori = tempfile::tempdir().unwrap();
+        let mut pertama = buat_ruang(direktori.path());
+        let mut kedua = buat_ruang_tanpa_pty();
+        mulai_batch(&mut pertama);
+        assert!(!pertama.mutasi_grid_diizinkan());
+        assert!(kedua.mutasi_grid_diizinkan());
+        assert!(kedua.sesuaikan_ukuran_panel((30, 3)));
+        assert!(!pertama.sesuaikan_ukuran_panel((30, 3)));
+        pertama.keadaan = KeadaanSesi::baru_dengan_pengaturan(40, 3, false, Some(8));
+        let pengendali = pertama.pengendali_arsip.as_mut().unwrap();
+        assert!(matches!(pengendali.langkah(&mut pertama.keadaan).unwrap(), HasilOutputArsip::Dihentikan(_),));
+        assert!(pengendali.kesalahan().is_some());
+        assert!(!pengendali.mutasi_grid_diizinkan());
+        pengendali.aktifkan_mode_langsung().unwrap();
+        assert!(pertama.mutasi_grid_diizinkan());
+        assert!(pertama.sesuaikan_ukuran_panel((35, 3)));
+        assert_eq!(pertama.keadaan.motor.ukuran(), (35, 3));
+        assert_eq!(kedua.keadaan.motor.ukuran(), (30, 3));
+        pertama.pengendali_arsip.take().unwrap().selesaikan().unwrap();
+    }
+    fn alirkan_output_dan_resize(ruang: &mut RuangSesi, data: &[u8], ukuran: (u16, u16)) {
+        assert!(ruang.pengendali_arsip.as_mut().unwrap().terima_buffer(data.to_vec()).unwrap());
+        let batas = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < batas, "Aliran arsip melewati batas pengujian",);
+            ruang.periksa_keluaran(true, Some(ukuran));
+            let pengendali = ruang.pengendali_arsip.as_ref().unwrap();
+            assert!(pengendali.kesalahan().is_none(), "Konflik pengarsipan: {:?}", pengendali.kesalahan(),);
+            if !pengendali.ada_pekerjaan_tertunda() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(ruang.keadaan.motor.ukuran(), (usize::from(ukuran.0), usize::from(ukuran.1)),);
+        assert_eq!(ruang.ukuran_pty, ukuran);
+    }
+    fn riwayat_awal_integritas() -> Vec<String> {
+        ["one", "two", "three", "four", "five", "six"].into_iter().map(str::to_owned).collect()
+    }
+    fn baca_riwayat_terpadu(ruang: &RuangSesi, direktori: &Path) -> Vec<String> {
+        let arsip = ArsipRiwayat::baru(direktori).unwrap();
+        let mut seluruh = arsip.baca_baris_terakhir(256).unwrap();
+        seluruh.extend(ruang.keadaan.motor.semua_baris());
+        while seluruh.last().is_some_and(String::is_empty) {
+            seluruh.pop();
+        }
+        seluruh
+    }
+    #[test]
+    fn integritas_setelah_resize_berulang() {
+        let direktori = tempfile::tempdir().unwrap();
+        let mut ruang = buat_ruang(direktori.path());
+        let mut diharapkan = riwayat_awal_integritas();
+        mulai_batch(&mut ruang);
+        for nomor in 0..40 {
+            let teks = format!("integritas-{nomor:03}");
+            let data = format!("{teks}\r\n");
+            let kolom = match nomor % 4 {
+                0 => 24,
+                1 => 48,
+                2 => 32,
+                _ => 60,
+            };
+            alirkan_output_dan_resize(&mut ruang, data.as_bytes(), (kolom, 3));
+            diharapkan.push(teks);
+            assert_eq!(
+                baca_riwayat_terpadu(&ruang, direktori.path(),),
+                diharapkan,
+                "Riwayat berbeda pada siklus {nomor}",
+            );
+        }
+        ruang.pengendali_arsip.take().unwrap().selesaikan().unwrap();
+        assert_eq!(baca_riwayat_terpadu(&ruang, direktori.path()), diharapkan,);
+    }
+    #[test]
+    fn integritas_mempertahankan_baris_identik() {
+        let direktori = tempfile::tempdir().unwrap();
+        let mut ruang = buat_ruang(direktori.path());
+        let mut diharapkan = riwayat_awal_integritas();
+        mulai_batch(&mut ruang);
+        for nomor in 0..16 {
+            let kolom = if nomor % 2 == 0 { 30 } else { 50 };
+            alirkan_output_dan_resize(&mut ruang, b"baris identik\r\n", (kolom, 3));
+            diharapkan.push("baris identik".to_owned());
+        }
+        alirkan_output_dan_resize(&mut ruang, b"baris terakhir\r\n", (40, 3));
+        diharapkan.push("baris terakhir".to_owned());
+        ruang.pengendali_arsip.take().unwrap().selesaikan().unwrap();
+        let seluruh = baca_riwayat_terpadu(&ruang, direktori.path());
+        assert_eq!(seluruh, diharapkan);
+        assert_eq!(seluruh.iter().filter(|baris| baris.as_str() == "baris identik").count(), 16,);
+    }
+    #[test]
+    fn integritas_snapshot_akhir_setelah_resize() {
+        let direktori = tempfile::tempdir().unwrap();
+        let mut ruang = buat_ruang(direktori.path());
+        let mut diharapkan = riwayat_awal_integritas();
+        mulai_batch(&mut ruang);
+        for nomor in 0..20 {
+            let teks = format!("snapshot-{nomor:03}");
+            let data = format!("{teks}\r\n");
+            let kolom = if nomor % 2 == 0 { 25 } else { 55 };
+            alirkan_output_dan_resize(&mut ruang, data.as_bytes(), (kolom, 3));
+            diharapkan.push(teks);
+        }
+        assert_eq!(baca_riwayat_terpadu(&ruang, direktori.path()), diharapkan,);
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let disk_sebelum = arsip.baca_baris_terakhir(256).unwrap();
+        let snapshot = ruang.keadaan.motor.salin_riwayat_akhir().unwrap();
+        assert!(!disk_sebelum.is_empty());
+        assert!(!snapshot.is_empty());
+        let batas = disk_sebelum.len() + snapshot.len();
+        assert!(batas <= diharapkan.len());
+        assert_eq!(disk_sebelum.as_slice(), &diharapkan[..disk_sebelum.len()],);
+        assert_eq!(snapshot.as_slice(), &diharapkan[disk_sebelum.len()..batas],);
+        let grid_sebelum = ruang.keadaan.motor.semua_baris();
+        ruang
+            .pengendali_arsip
+            .take()
+            .unwrap()
+            .mulai_penyelesaian_dengan_snapshot(Some(snapshot))
+            .unwrap()
+            .tunggu()
+            .unwrap();
+        let disk_sesudah = arsip.baca_baris_terakhir(256).unwrap();
+        assert_eq!(disk_sesudah.as_slice(), &diharapkan[..batas],);
+        assert_eq!(ruang.keadaan.motor.semua_baris(), grid_sebelum,);
+        let mut direkonstruksi = disk_sesudah;
+        direkonstruksi.extend(grid_sebelum.into_iter().skip(ruang.keadaan.motor.jumlah_baris_riwayat()));
+        while direkonstruksi.last().is_some_and(String::is_empty) {
+            direkonstruksi.pop();
+        }
+        assert_eq!(direkonstruksi, diharapkan);
+    }
+    #[test]
+    fn integritas_resize_vertikal_kapasitas_riwayat() {
+        let direktori = tempfile::tempdir().unwrap();
+        let mut ruang = buat_ruang_tanpa_pty();
+        ruang.keadaan = KeadaanSesi::baru_dengan_pengaturan(80, 24, false, Some(64));
+        ruang.ukuran_pty = (80, 24);
+        ruang.ukuran_terakhir_diminta = None;
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        let pengarsip = PengarsipSesi::baru(PengendaliArsip::baru(penulis));
+        ruang.pengendali_arsip = Some(PengendaliOutputArsip::baru(pengarsip, 64).unwrap());
+        let mut diharapkan: Vec<String> = (1..=83).map(|nomor| format!("RESIZE-{nomor:04}")).collect();
+        let data = format!("{}\r\n", diharapkan.join("\r\n"));
+        ruang.keadaan.terima(data.as_bytes());
+        assert_eq!(ruang.keadaan.motor.jumlah_baris_riwayat(), 60,);
+        assert_eq!(baca_riwayat_terpadu(&ruang, direktori.path()), diharapkan,);
+        assert!(ruang.sesuaikan_ukuran_panel((80, 8)));
+        assert_eq!(ruang.keadaan.motor.ukuran(), (80, 8));
+        assert_eq!(ruang.keadaan.motor.jumlah_baris_riwayat(), 76,);
+        assert_eq!(
+            baca_riwayat_terpadu(&ruang, direktori.path()),
+            diharapkan,
+            "Resize tidak boleh membuang riwayat sebelum pengarsipan",
+        );
+        alirkan_output_dan_resize(&mut ruang, b"RESIZE-0084\r\n", (80, 8));
+        diharapkan.push("RESIZE-0084".to_owned());
+        ruang.pengendali_arsip.take().unwrap().selesaikan().unwrap();
+        assert_eq!(baca_riwayat_terpadu(&ruang, direktori.path()), diharapkan,);
     }
 }

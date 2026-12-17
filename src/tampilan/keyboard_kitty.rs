@@ -148,3 +148,20 @@ impl RuangSesi {
         }
     }
 }
+
+#[cfg(test)]
+mod pengujian_pembatalan_input_kitty {
+    use super::*;
+    #[test]
+    fn aksi_tekan_membatalkan_navigasi() {
+        assert!(aksi_kitty_membatalkan_navigasi(JenisAksiTombol::Tekan));
+    }
+    #[test]
+    fn aksi_ulang_membatalkan_navigasi() {
+        assert!(aksi_kitty_membatalkan_navigasi(JenisAksiTombol::Ulang));
+    }
+    #[test]
+    fn aksi_lepas_mempertahankan_navigasi() {
+        assert!(!aksi_kitty_membatalkan_navigasi(JenisAksiTombol::Lepas));
+    }
+}

@@ -13447,3 +13447,7 @@ SOFTWARE.
 ~~~~
 
 Source: https://raw.githubusercontent.com/ebiggers/libdeflate/v1.18/COPYING
+
+## Decorative README GIFs
+
+The third-party GIFs in [assets/readme-animated](assets/readme-animated/ATTRIBUTION.md) retain their respective rights and terms. The maintainer confirms permission to publish them in this repository. The project license does not relicense these graphics. Source URLs and exact file hashes are listed in the asset attribution document.

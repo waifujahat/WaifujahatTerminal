@@ -227,3 +227,62 @@ impl Drop for JendelaTerminal {
         }
     }
 }
+
+#[cfg(test)]
+mod pengujian_dialog_penutupan {
+    use super::{AutosaveWorkspace, PenyimpananArsip, PenyimpananRuangKerja};
+    #[test]
+    fn reset_tidak_dijalankan_tanpa_penanda() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananRuangKerja::baru(sementara.path().join("workspace.toml"));
+        let arsip = PenyimpananArsip::baru(sementara.path().join("scrollback"));
+        assert!(!AutosaveWorkspace::selesaikan_reset_dengan(&penyimpanan, &arsip).unwrap());
+    }
+    #[test]
+    fn reset_menghapus_workspace_dan_arsip_saat_startup() {
+        let sementara = tempfile::tempdir().unwrap();
+        let jalur = sementara.path().join("workspace.toml");
+        let penyimpanan = PenyimpananRuangKerja::baru(&jalur);
+        let arsip = PenyimpananArsip::baru(sementara.path().join("scrollback"));
+        let sesi = arsip.mulai_sesi(true).unwrap().unwrap();
+        sesi.simpan_baris("rahasia-lama").unwrap();
+        std::fs::write(&jalur, "workspace-lama").unwrap();
+        AutosaveWorkspace::tulis_penanda_reset(&penyimpanan).unwrap();
+        assert!(AutosaveWorkspace::selesaikan_reset_dengan(&penyimpanan, &arsip).unwrap());
+        assert!(!jalur.exists());
+        assert!(!sesi.direktori().exists());
+        assert!(!AutosaveWorkspace::jalur_penanda(&penyimpanan).exists());
+    }
+    #[test]
+    fn penanda_berlebih_ditolak_tanpa_menghapus_data() {
+        let sementara = tempfile::tempdir().unwrap();
+        let jalur = sementara.path().join("workspace.toml");
+        let penyimpanan = PenyimpananRuangKerja::baru(&jalur);
+        let arsip = PenyimpananArsip::baru(sementara.path().join("scrollback"));
+        let sesi = arsip.mulai_sesi(true).unwrap().unwrap();
+        let direktori = sesi.direktori().to_path_buf();
+        drop(sesi);
+        std::fs::write(&jalur, "workspace-lama").unwrap();
+        let penanda = AutosaveWorkspace::jalur_penanda(&penyimpanan);
+        AutosaveWorkspace::tulis_penanda_reset(&penyimpanan).unwrap();
+        AutosaveWorkspace::tulis_penanda_reset(&penyimpanan).unwrap();
+        let isi = b"waifujahat-reset-v1\nX";
+        std::fs::write(&penanda, isi).unwrap();
+        assert!(AutosaveWorkspace::tulis_penanda_reset(&penyimpanan).is_err());
+        assert!(AutosaveWorkspace::selesaikan_reset_dengan(&penyimpanan, &arsip).is_err());
+        assert_eq!(std::fs::read(&penanda).unwrap(), isi);
+        assert_eq!(std::fs::read_to_string(&jalur).unwrap(), "workspace-lama");
+        assert!(direktori.exists());
+    }
+    #[test]
+    fn penanda_tidak_valid_mencegah_penghapusan() {
+        let sementara = tempfile::tempdir().unwrap();
+        let jalur = sementara.path().join("workspace.toml");
+        let penyimpanan = PenyimpananRuangKerja::baru(&jalur);
+        let arsip = PenyimpananArsip::baru(sementara.path().join("scrollback"));
+        std::fs::write(&jalur, "workspace-lama").unwrap();
+        std::fs::write(AutosaveWorkspace::jalur_penanda(&penyimpanan), "salah").unwrap();
+        assert!(AutosaveWorkspace::selesaikan_reset_dengan(&penyimpanan, &arsip).is_err());
+        assert!(jalur.exists());
+    }
+}

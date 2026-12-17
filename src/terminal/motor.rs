@@ -48,6 +48,8 @@ impl RentangBlokPerintah {
 struct CacheIndeksNavigasi {
     versi: Option<(u64, u64)>,
     indeks: Vec<(u64, usize)>,
+    #[cfg(test)]
+    jumlah_pembaruan: usize,
 }
 
 pub struct MotorTerminalVt {
@@ -583,6 +585,10 @@ impl MotorTerminalVt {
             if cache.versi != Some(versi) {
                 cache.indeks = self.hitung_indeks_navigasi_perintah();
                 cache.versi = Some(versi);
+                #[cfg(test)]
+                {
+                    cache.jumlah_pembaruan += 1;
+                }
             }
         }
         Some(self.cache_navigasi_perintah.borrow())
@@ -652,5 +658,1024 @@ impl MotorTerminalVt {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod rel002d4_adapter_tests {
+    use super::*;
+    #[test]
+    fn rel002d4_viewport_dan_arsip() {
+        let mut m = MotorTerminalVt::baru(8, 2).unwrap();
+        m.terima(b"one\r\ntwo\r\nthree");
+        assert_eq!(m.semua_baris(), vec!["one", "two", "three"]);
+        m.geser_riwayat(1);
+        assert_eq!(m.baris_layar(), vec!["one", "two"]);
+        assert_eq!(m.ambil_snapshot(0xffffff, 0).baris[0].teks, "one");
+        let b = m.siapkan_batch_arsip(1);
+        assert!(m.konfirmasi_batch_arsip_terverifikasi(m.generasi_riwayat(), &b));
+        assert_eq!(m.offset_riwayat(), 0);
+        assert_eq!(m.baris_layar(), vec!["two", "three"]);
+    }
+    #[test]
+    fn rel002d4_snapshot_warna() {
+        let mut m = MotorTerminalVt::baru(12, 3).unwrap();
+        let data = b"\x1b[31mAB\x1b[0mC\r\nD";
+        m.terima(data);
+        assert_eq!(m.ambil_snapshot(0xabcdef, 0x102030), super::super::snapshot::uji_snapshot_ascii(12, 3, true));
+    }
+    #[test]
+    fn rel002d4_kitty_win32_dan_respons() {
+        let mut m = MotorTerminalVt::baru_dengan_kitty(10, 3).unwrap();
+        m.terima(b"\x1b[?9001h");
+        assert!(m.win32_aktif());
+        m.terima(b"\x1b[>1u\x1b[?u");
+        assert!(m.kitty_aktif());
+        assert_eq!(m.ambil_respons(), Some(b"\x1b[?1u".to_vec()));
+        m.terima(b"\x1b[5n");
+        assert_eq!(m.ambil_respons(), Some(b"\x1b[0n".to_vec()));
+        assert_eq!(m.ambil_respons(), None);
+    }
+    #[test]
+    fn rel002d4_sinkronisasi_dan_alternatif() {
+        let mut m = MotorTerminalVt::baru(8, 2).unwrap();
+        m.terima(b"A\x1b[?2026hB");
+        assert!(m.sinkronisasi_output_aktif());
+        assert_eq!(m.baris_layar()[0], "A");
+        m.terima(b"\x1b[?2026l\x1b[?1049hX");
+        assert!(m.layar_alternatif_aktif());
+        assert_eq!(m.baris_layar()[0], "X");
+        m.terima(b"\x1b[?1049l");
+        assert_eq!(m.baris_layar()[0], "AB");
+    }
+    #[test]
+    fn rel002d4_blok_perintah() {
+        let mut m = MotorTerminalVt::baru(20, 4).unwrap();
+        m.terima(b"PS> echo test");
+        assert!(m.tandai_baris_eksekusi(1));
+        m.terima(b"\r\noutput\r\n");
+        let akhir = m.tangkap_akhir_blok_perintah(1).unwrap();
+        assert_eq!(m.petakan_blok_perintah(1, &akhir), Some(RentangBlokPerintah { nomor: 1, awal: 0, akhir: 1 }));
+        assert_eq!(m.indeks_navigasi_perintah(), vec![(1, 0)]);
+        assert_eq!(m.petakan_blok_perintah_batch([(1, &akhir)]).len(), 1);
+    }
+    #[test]
+    fn rel002d4_seleksi_unicode() {
+        let mut m = MotorTerminalVt::baru(10, 2).unwrap();
+        m.terima("A界e\u{301}".as_bytes());
+        assert_eq!(m.baris_layar()[0], "A界e\u{301}");
+        assert!(m.sel(0, 1).unwrap().lebar_ganda);
+        assert!(m.sel(0, 2).unwrap().pengisi_lebar_ganda);
+        assert_eq!(m.indeks_karakter_grid(0, 4.0), 4);
+    }
+    #[test]
+    fn rel002d4_batas_dan_resize() {
+        assert!(MotorTerminalVt::baru(513, 2).is_none());
+        assert!(MotorTerminalVt::baru_dengan_kitty_dan_riwayat(8, 2, Some(100_001)).is_none());
+        let mut m = MotorTerminalVt::baru(8, 2).unwrap();
+        m.terima(b"abc");
+        assert!(m.cadangkan_riwayat_sebelum_output(64));
+        assert!(!m.cadangkan_riwayat_sebelum_output(65));
+        assert!(!m.ubah_ukuran(513, 2));
+        assert_eq!(m.ukuran(), (8, 2));
+        assert!(m.ubah_ukuran(10, 3));
+        assert_eq!(m.ukuran(), (10, 3));
+        assert_eq!(m.baris_layar()[0], "abc");
+    }
+}
+
+#[cfg(test)]
+mod rel002e1_session_tests {
+    use super::*;
+    #[test]
+    fn rel002e1_kapasitas_konfigurasi() {
+        assert!(MotorTerminalVt::baru_dengan_kitty_dan_riwayat(80, 24, Some(10_000)).is_some());
+        assert!(MotorTerminalVt::baru_dengan_kitty_dan_riwayat(80, 24, Some(100_000)).is_none());
+        let mut m = MotorTerminalVt::baru_dengan_kitty_dan_riwayat(8, 1, Some(2)).unwrap();
+        m.terima(b"A\r\nB\r\nC\r\nD");
+        assert_eq!(m.batas_riwayat(), 2);
+        assert_eq!(m.siapkan_batch_arsip(64), ["B", "C"]);
+    }
+    #[test]
+    fn rel002e1_reservasi_output_sesi() {
+        let mut m = MotorTerminalVt::baru_dengan_kitty_dan_riwayat(8, 1, Some(2)).unwrap();
+        m.terima(b"A\r\nB\r\nC");
+        assert!(m.cadangkan_riwayat_sebelum_output(64));
+        m.terima(b"\r\nD\r\nE\r\nF");
+        assert_eq!(m.siapkan_batch_arsip(64), ["A", "B", "C", "D", "E"]);
+        assert!(!m.cadangkan_riwayat_sebelum_output(0));
+        assert!(!m.cadangkan_riwayat_sebelum_output(65));
+    }
+    #[test]
+    fn rel002e1_resize_dengan_reservasi() {
+        let mut m = MotorTerminalVt::baru_dengan_kitty_dan_riwayat(8, 3, Some(1)).unwrap();
+        m.terima(b"A\r\nB\r\nC");
+        assert!(!m.ubah_ukuran(8, 1));
+        assert_eq!(m.ukuran(), (8, 3));
+        assert!(m.cadangkan_riwayat_sebelum_resize_vertikal(1));
+        assert!(m.ubah_ukuran(8, 1));
+        assert_eq!(m.siapkan_batch_arsip(64), ["A", "B"]);
+    }
+}
+
+#[cfg(test)]
+impl MotorTerminalVt {
+    fn konfirmasi_batch_arsip(&mut self, jumlah: usize) -> bool {
+        let mut batch = self.siapkan_batch_arsip(jumlah);
+        batch.resize(jumlah, String::new());
+        self.konfirmasi_batch_arsip_terverifikasi(self.generasi_riwayat(), &batch)
+    }
+    fn cadangkan_riwayat_dengan_batas(&mut self, jumlah: usize, batas: usize) -> bool {
+        if !(1..=64).contains(&jumlah) {
+            return false;
+        }
+        self.motor.uji_cadangkan_riwayat(jumlah * self.ukuran().1, batas)
+    }
+}
+
+#[cfg(test)]
+mod pengujian_arsip {
+    use super::*;
+    fn motor_dengan_riwayat() -> MotorTerminalVt {
+        let mut motor = MotorTerminalVt::baru_dengan_kitty_dan_riwayat(40, 3, Some(6)).unwrap();
+        motor.terima(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\n");
+        motor
+    }
+    #[test]
+    fn snapshot_akhir_tidak_menghapus_riwayat() {
+        let motor = motor_dengan_riwayat();
+        let sebelum = motor.semua_baris();
+        let generasi = motor.generasi_riwayat();
+        assert_eq!(motor.salin_riwayat_akhir().unwrap(), vec!["one", "two", "three", "four"]);
+        assert_eq!(motor.semua_baris(), sebelum);
+        assert_eq!(motor.generasi_riwayat(), generasi);
+    }
+    #[test]
+    fn snapshot_akhir_menolak_layar_alternatif() {
+        let mut motor = motor_dengan_riwayat();
+        motor.terima(b"\x1b[?1049h");
+        assert!(motor.layar_alternatif_aktif());
+        assert!(motor.salin_riwayat_akhir().is_none());
+    }
+    #[test]
+    fn snapshot_akhir_mendukung_lebih_dari_64_baris() {
+        let mut motor = MotorTerminalVt::baru_dengan_kitty_dan_riwayat(40, 3, Some(100)).unwrap();
+        let mut keluaran = Vec::new();
+        for indeks in 0..70 {
+            keluaran.extend_from_slice(format!("line-{indeks:02}\r\n").as_bytes());
+        }
+        motor.terima(&keluaran);
+        let snapshot = motor.salin_riwayat_akhir().unwrap();
+        assert_eq!(snapshot.len(), 68);
+        assert_eq!(snapshot.first().map(String::as_str), Some("line-00"));
+        assert_eq!(snapshot.last().map(String::as_str), Some("line-67"));
+        assert_eq!(motor.siapkan_batch_arsip(64), snapshot[..64].to_vec());
+    }
+    #[test]
+    fn menyiapkan_batch_tanpa_menghapus_riwayat() {
+        let motor = motor_dengan_riwayat();
+        let jumlah_sebelum = motor.jumlah_baris_riwayat();
+        let batch = motor.siapkan_batch_arsip(2);
+        assert_eq!(batch, vec!["one", "two"]);
+        assert_eq!(motor.jumlah_baris_riwayat(), jumlah_sebelum);
+    }
+    #[test]
+    fn konfirmasi_membuang_baris_tertua() {
+        let mut motor = motor_dengan_riwayat();
+        let batch = motor.siapkan_batch_arsip(2);
+        assert_eq!(batch, vec!["one", "two"]);
+        assert!(motor.konfirmasi_batch_arsip(batch.len()));
+        assert_eq!(motor.siapkan_batch_arsip(2), vec!["three", "four"]);
+        motor.terima(b"seven\r\neight\r\n");
+        assert_eq!(motor.siapkan_batch_arsip(2), vec!["three", "four"]);
+    }
+    #[test]
+    fn menolak_konfirmasi_tidak_valid() {
+        let mut motor = motor_dengan_riwayat();
+        let jumlah_sebelum = motor.jumlah_baris_riwayat();
+        assert!(!motor.konfirmasi_batch_arsip(0));
+        assert!(!motor.konfirmasi_batch_arsip(65));
+        assert!(!motor.konfirmasi_batch_arsip(jumlah_sebelum + 1));
+        assert_eq!(motor.jumlah_baris_riwayat(), jumlah_sebelum);
+    }
+    #[test]
+    fn tidak_mengarsipkan_layar_alternatif() {
+        let mut motor = motor_dengan_riwayat();
+        motor.terima(b"\x1b[?1049h");
+        assert!(motor.layar_alternatif_aktif());
+        assert!(motor.siapkan_batch_arsip(2).is_empty());
+        assert!(!motor.konfirmasi_batch_arsip(2));
+    }
+    #[test]
+    fn konfirmasi_snapshot_yang_belum_berubah() {
+        let mut motor = motor_dengan_riwayat();
+        let generasi = motor.generasi_riwayat();
+        let batch = motor.siapkan_batch_arsip(2);
+        assert_eq!(batch, vec!["one", "two"]);
+        assert!(motor.konfirmasi_batch_arsip_terverifikasi(generasi, &batch));
+        assert_eq!(motor.siapkan_batch_arsip(2), vec!["three", "four"]);
+    }
+    #[test]
+    fn menolak_snapshot_setelah_output_baru() {
+        let mut motor = motor_dengan_riwayat();
+        let generasi = motor.generasi_riwayat();
+        let batch = motor.siapkan_batch_arsip(2);
+        motor.terima(b"seven\r\n");
+        let jumlah_sebelum = motor.jumlah_baris_riwayat();
+        assert!(!motor.konfirmasi_batch_arsip_terverifikasi(generasi, &batch));
+        assert_eq!(motor.jumlah_baris_riwayat(), jumlah_sebelum);
+    }
+    #[test]
+    fn menolak_snapshot_dengan_isi_berbeda() {
+        let mut motor = motor_dengan_riwayat();
+        let generasi = motor.generasi_riwayat();
+        let jumlah_sebelum = motor.jumlah_baris_riwayat();
+        let batch = vec!["baris tidak sesuai".to_owned(), "two".to_owned()];
+        assert!(!motor.konfirmasi_batch_arsip_terverifikasi(generasi, &batch));
+        assert_eq!(motor.jumlah_baris_riwayat(), jumlah_sebelum);
+    }
+    #[test]
+    fn reservasi_mencegah_overflow_soft_wrapping() {
+        let mut motor = MotorTerminalVt::baru_dengan_kitty_dan_riwayat(8, 3, Some(6)).unwrap();
+        motor.terima(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n");
+        assert_eq!(motor.jumlah_baris_riwayat(), 3);
+        assert_eq!(motor.siapkan_batch_arsip(1), vec!["one"]);
+        assert!(motor.cadangkan_riwayat_sebelum_output(64));
+        motor.terima(&[b'X'; 64]);
+        assert_eq!(motor.siapkan_batch_arsip(1), vec!["one"]);
+        assert!(motor.jumlah_baris_riwayat() > 6);
+        assert_eq!(motor.batas_riwayat(), 6);
+        assert!(!motor.cadangkan_riwayat_sebelum_output(0));
+        assert!(!motor.cadangkan_riwayat_sebelum_output(65));
+    }
+    #[test]
+    fn konfirmasi_reservasi_tidak_menghapus_baris_tambahan() {
+        let mut motor = MotorTerminalVt::baru_dengan_kitty_dan_riwayat(8, 3, Some(6)).unwrap();
+        motor.terima(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n");
+        assert!(motor.cadangkan_riwayat_sebelum_output(64));
+        motor.terima(&[b'X'; 64]);
+        let jumlah_sebelum = motor.jumlah_baris_riwayat();
+        let semua_sebelum = motor.siapkan_batch_arsip(64);
+        assert!(jumlah_sebelum > motor.batas_riwayat());
+        let batch = motor.siapkan_batch_arsip(2);
+        let generasi = motor.generasi_riwayat();
+        assert_eq!(batch, vec!["one", "two"]);
+        assert!(motor.konfirmasi_batch_arsip_terverifikasi(generasi, &batch,));
+        let jumlah_sesudah = motor.jumlah_baris_riwayat();
+        assert_eq!(jumlah_sesudah, jumlah_sebelum - 2);
+        let baris_diharapkan: Vec<String> = semua_sebelum.into_iter().skip(2).collect();
+        assert_eq!(motor.siapkan_batch_arsip(64), baris_diharapkan);
+        assert_eq!(motor.siapkan_batch_arsip(1), vec!["three"]);
+    }
+    #[test]
+    fn reservasi_dalam_batas_tambahan_berhasil() {
+        let mut motor = MotorTerminalVt::baru_dengan_kitty_dan_riwayat(8, 3, Some(6)).unwrap();
+        let generasi_sebelum = motor.generasi_riwayat();
+        assert!(motor.cadangkan_riwayat_dengan_batas(2, 8));
+        assert_eq!(motor.generasi_riwayat(), generasi_sebelum);
+        motor.terima(b"one\r\ntwo\r\nthree\r\n");
+        assert!(motor.cadangkan_riwayat_dengan_batas(1, 8));
+    }
+    #[test]
+    fn menolak_reservasi_melebihi_kapasitas_maksimum() {
+        let mut motor = MotorTerminalVt::baru_dengan_kitty_dan_riwayat(8, 3, Some(6)).unwrap();
+        assert!(motor.motor.uji_cadangkan_riwayat(14, 8));
+        let keluaran = vec![b'X'; 8 * 30];
+        motor.terima(&keluaran);
+        assert_eq!(motor.jumlah_baris_riwayat(), 14);
+        let generasi_sebelum = motor.generasi_riwayat();
+        let batch_sebelum = motor.siapkan_batch_arsip(2);
+        assert!(!motor.cadangkan_riwayat_dengan_batas(1, 8));
+        assert_eq!(motor.jumlah_baris_riwayat(), 14);
+        assert_eq!(motor.siapkan_batch_arsip(2), batch_sebelum);
+        assert_eq!(motor.generasi_riwayat(), generasi_sebelum);
+    }
+    #[test]
+    fn ansi_ed3_menghapus_riwayat_dari_grid() {
+        let mut motor = MotorTerminalVt::baru_dengan_kitty_dan_riwayat(40, 3, Some(16)).unwrap();
+        motor.terima(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n");
+        assert_eq!(motor.siapkan_batch_arsip(1), vec!["one"]);
+        assert!(motor.jumlah_baris_riwayat() > 0);
+        motor.terima(b"\x1b[3J");
+        assert_eq!(motor.jumlah_baris_riwayat(), 0);
+        assert!(motor.siapkan_batch_arsip(2).is_empty());
+    }
+    #[test]
+    fn resize_membatalkan_konfirmasi_snapshot_lama() {
+        let mut motor = MotorTerminalVt::baru_dengan_kitty_dan_riwayat(40, 3, Some(16)).unwrap();
+        motor.terima(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n");
+        let batch = motor.siapkan_batch_arsip(2);
+        let generasi = motor.generasi_riwayat();
+        assert_eq!(batch, vec!["one", "two"]);
+        assert!(motor.ubah_ukuran(20, 4));
+        assert_ne!(motor.generasi_riwayat(), generasi);
+        assert!(!motor.konfirmasi_batch_arsip_terverifikasi(generasi, &batch,));
+    }
+    #[test]
+    fn ansi_ed3_terpotong_tetap_menghapus_riwayat() {
+        let mut motor = MotorTerminalVt::baru_dengan_kitty_dan_riwayat(40, 3, Some(16)).unwrap();
+        motor.terima(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n");
+        assert!(motor.jumlah_baris_riwayat() > 0);
+        motor.terima(b"\x1b[");
+        assert!(motor.jumlah_baris_riwayat() > 0);
+        motor.terima(b"3");
+        assert!(motor.jumlah_baris_riwayat() > 0);
+        motor.terima(b"J");
+        assert_eq!(motor.jumlah_baris_riwayat(), 0);
+        assert!(motor.siapkan_batch_arsip(2).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod pengujian_penanda_baris_eksekusi {
+    use super::*;
+    #[test]
+    fn penanda_mengikuti_baris_prompt_tanpa_mengubah_teks() {
+        let mut motor = MotorTerminalVt::baru(40, 5).unwrap();
+        motor.terima(b"PS C:> echo ok");
+        let sebelum = motor.baris_layar();
+        assert!(motor.tandai_baris_eksekusi(1));
+        assert_eq!(motor.baris_layar(), sebelum);
+        assert_eq!(motor.penanda_baris_terlihat(), vec![(0, 1)]);
+    }
+    #[test]
+    fn perintah_identik_memiliki_identitas_baris_berbeda() {
+        let mut motor = MotorTerminalVt::baru(40, 5).unwrap();
+        motor.terima(b"PS C:> echo ok");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\r\nPS C:> echo ok");
+        assert!(motor.tandai_baris_eksekusi(2));
+        assert_eq!(motor.penanda_baris_terlihat(), vec![(0, 1), (1, 2)]);
+    }
+    #[test]
+    fn prompt_terbungkus_ditandai_di_baris_pertama() {
+        let mut motor = MotorTerminalVt::baru(12, 5).unwrap();
+        motor.terima(b"PS C:> echo panjang sekali");
+        assert!(motor.posisi_kursor().0 > 0);
+        assert!(motor.tandai_baris_eksekusi(7));
+        assert_eq!(motor.penanda_baris_terlihat(), vec![(0, 7)]);
+    }
+    #[test]
+    fn penanda_riwayat_mengikuti_gulir() {
+        let mut motor = MotorTerminalVt::baru(40, 4).unwrap();
+        motor.terima(b"PS C:> echo ok");
+        assert!(motor.tandai_baris_eksekusi(9));
+        motor.terima(b"\r\nA\r\nB\r\nC\r\nD");
+        assert!(motor.jumlah_baris_riwayat() > 0);
+        motor.geser_riwayat(10);
+        assert!(motor.penanda_baris_terlihat().contains(&(0, 9)));
+    }
+    #[test]
+    fn layar_alternatif_tidak_memakai_penanda_prompt_utama() {
+        let mut motor = MotorTerminalVt::baru(40, 4).unwrap();
+        motor.terima(b"PS C:> echo ok");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\x1b[?1049h");
+        assert!(motor.layar_alternatif_aktif());
+        assert!(!motor.tandai_baris_eksekusi(2));
+        assert!(motor.penanda_baris_terlihat().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod pengujian_identitas_batas_grid {
+    use super::*;
+    #[test]
+    fn identitas_tidak_mengubah_teks_grid() {
+        let mut motor = MotorTerminalVt::baru(40, 5).unwrap();
+        motor.terima(b"output");
+        let sebelum = motor.semua_baris();
+        let batas = motor.buat_identitas_batas_grid(0, 0).unwrap();
+        assert_eq!(motor.cari_identitas_batas_grid(&batas), Some((0, 0)));
+        assert_eq!(motor.semua_baris(), sebelum);
+    }
+    #[test]
+    fn identitas_mengikuti_baris_ke_riwayat() {
+        let mut motor = MotorTerminalVt::baru(40, 3).unwrap();
+        motor.terima(b"output");
+        let batas = motor.buat_identitas_batas_grid(0, 0).unwrap();
+        motor.terima(b"\r\nA\r\nB\r\nC");
+        assert_eq!(motor.cari_identitas_batas_grid(&batas), Some((-1, 0)));
+        assert_eq!(motor.posisi_batas_grid_terlihat(&batas), None);
+        motor.geser_riwayat(1);
+        assert_eq!(motor.posisi_batas_grid_terlihat(&batas), Some((0, 0)));
+    }
+    #[test]
+    fn sel_kosong_tidak_mendapat_identitas_batas() {
+        let mut motor = MotorTerminalVt::baru(40, 5).unwrap();
+        assert!(motor.buat_identitas_batas_grid(0, 0).is_none());
+    }
+    #[test]
+    fn koordinat_di_luar_grid_ditolak() {
+        let mut motor = MotorTerminalVt::baru(40, 5).unwrap();
+        assert!(motor.buat_identitas_batas_grid(5, 0).is_none());
+        assert!(motor.buat_identitas_batas_grid(0, 40).is_none());
+    }
+    #[test]
+    fn identitas_batas_tidak_merusak_penanda_eksekusi() {
+        let mut motor = MotorTerminalVt::baru(40, 5).unwrap();
+        motor.terima(b"PS C:> Get-Date");
+        assert!(motor.tandai_baris_eksekusi(1));
+        let batas = motor.buat_identitas_batas_grid(0, 0).unwrap();
+        assert_eq!(motor.penanda_baris_terlihat(), vec![(0, 1)]);
+        assert_eq!(motor.cari_identitas_batas_grid(&batas), Some((0, 0)));
+    }
+    #[test]
+    fn dua_baris_identik_memiliki_identitas_berbeda() {
+        let mut motor = MotorTerminalVt::baru(40, 5).unwrap();
+        motor.terima(b"output\r\noutput");
+        let pertama = motor.buat_identitas_batas_grid(0, 0).unwrap();
+        let kedua = motor.buat_identitas_batas_grid(1, 0).unwrap();
+        assert!(pertama != kedua);
+        assert_eq!(motor.cari_identitas_batas_grid(&pertama), Some((0, 0)));
+        assert_eq!(motor.cari_identitas_batas_grid(&kedua), Some((1, 0)));
+    }
+    #[test]
+    fn penghapusan_layar_mempertahankan_identitas_di_riwayat() {
+        let mut motor = MotorTerminalVt::baru(40, 5).unwrap();
+        motor.terima(b"output");
+        let batas = motor.buat_identitas_batas_grid(0, 0).unwrap();
+        motor.terima(b"\x1b[2J");
+        assert_eq!(motor.cari_identitas_batas_grid(&batas), Some((-1, 0)));
+        assert_eq!(motor.posisi_batas_grid_terlihat(&batas), None);
+        motor.geser_riwayat(1);
+        assert_eq!(motor.posisi_batas_grid_terlihat(&batas), Some((0, 0)));
+    }
+    #[test]
+    fn penghapusan_riwayat_menghilangkan_identitas_batas() {
+        let mut motor = MotorTerminalVt::baru(40, 5).unwrap();
+        motor.terima(b"output");
+        let batas = motor.buat_identitas_batas_grid(0, 0).unwrap();
+        motor.terima(b"\x1b[2J");
+        assert!(motor.cari_identitas_batas_grid(&batas).is_some());
+        motor.terima(b"\x1b[3J");
+        assert_eq!(motor.jumlah_baris_riwayat(), 0);
+        assert_eq!(motor.cari_identitas_batas_grid(&batas), None);
+        assert_eq!(motor.posisi_batas_grid_terlihat(&batas), None);
+    }
+    #[test]
+    fn layar_alternatif_menyembunyikan_identitas_batas() {
+        let mut motor = MotorTerminalVt::baru(40, 5).unwrap();
+        motor.terima(b"output");
+        let batas = motor.buat_identitas_batas_grid(0, 0).unwrap();
+        motor.terima(b"\x1b[?1049h");
+        assert!(motor.buat_identitas_batas_grid(0, 0).is_none());
+        assert!(motor.cari_identitas_batas_grid(&batas).is_none());
+        motor.terima(b"\x1b[?1049l");
+        assert_eq!(motor.cari_identitas_batas_grid(&batas), Some((0, 0)));
+    }
+    #[test]
+    fn identitas_ambigu_ditolak() {
+        let mut motor = MotorTerminalVt::baru(40, 5).unwrap();
+        motor.terima(b"AB");
+        let batas = motor.buat_identitas_batas_grid(0, 0).unwrap();
+        motor.motor.uji_identitas_sel(0, 1, Some(batas));
+        assert_eq!(motor.cari_identitas_batas_grid(&batas), None);
+    }
+    #[test]
+    fn identitas_tidak_bocor_antar_motor() {
+        let mut pertama = MotorTerminalVt::baru(40, 5).unwrap();
+        let mut kedua = MotorTerminalVt::baru(40, 5).unwrap();
+        pertama.terima(b"output");
+        kedua.terima(b"output");
+        let batas = pertama.buat_identitas_batas_grid(0, 0).unwrap();
+        assert_eq!(kedua.cari_identitas_batas_grid(&batas), None);
+    }
+}
+
+#[cfg(test)]
+mod pengujian_rentang_blok_perintah {
+    use super::*;
+    fn buat_blok() -> (MotorTerminalVt, super::super::IdentitasBatasVt) {
+        let mut motor = MotorTerminalVt::baru(40, 5).unwrap();
+        motor.terima(b"PS C:> echo test");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\r\noutput pertama\r\noutput kedua");
+        let akhir = motor.buat_identitas_batas_grid(2, 0).unwrap();
+        (motor, akhir)
+    }
+    #[test]
+    fn rentang_menghubungkan_prompt_dan_output() {
+        let (motor, akhir) = buat_blok();
+        let blok = motor.petakan_blok_perintah(1, &akhir).unwrap();
+        assert_eq!(blok.nomor, 1);
+        assert_eq!(blok.awal, 0);
+        assert_eq!(blok.akhir, 2);
+        assert_eq!(blok.rentang_output(), 1..=2);
+    }
+    #[test]
+    fn prompt_tidak_dianggap_baris_output() {
+        let (motor, akhir) = buat_blok();
+        let blok = motor.petakan_blok_perintah(1, &akhir).unwrap();
+        assert_eq!(blok.rentang_terlihat(0, 5), Some(1..3));
+    }
+    #[test]
+    fn pemetaan_mengikuti_pergeseran_grid() {
+        let (mut motor, akhir) = buat_blok();
+        motor.terima(b"\r\nA\r\nB\r\nC");
+        let blok = motor.petakan_blok_perintah(1, &akhir).unwrap();
+        assert_eq!(blok.awal, -1);
+        assert_eq!(blok.akhir, 1);
+        assert_eq!(blok.rentang_terlihat(0, 5), Some(0..2));
+        motor.geser_riwayat(1);
+        assert_eq!(blok.rentang_terlihat(motor.offset_riwayat(), 5), Some(1..3));
+    }
+    #[test]
+    fn blok_di_luar_viewport_tidak_ditampilkan() {
+        let blok = RentangBlokPerintah { nomor: 1, awal: -10, akhir: -5 };
+        assert_eq!(blok.rentang_terlihat(0, 4), None);
+    }
+    #[test]
+    fn viewport_memotong_bagian_bawah_blok() {
+        let blok = RentangBlokPerintah { nomor: 1, awal: 0, akhir: 8 };
+        assert_eq!(blok.rentang_terlihat(0, 4), Some(1..4));
+    }
+    #[test]
+    fn nomor_eksekusi_tidak_dikenal_ditolak() {
+        let (motor, akhir) = buat_blok();
+        assert!(motor.petakan_blok_perintah(0, &akhir).is_none());
+        assert!(motor.petakan_blok_perintah(2, &akhir).is_none());
+    }
+    #[test]
+    fn perintah_tanpa_baris_output_tidak_membuat_blok() {
+        let mut motor = MotorTerminalVt::baru(40, 5).unwrap();
+        motor.terima(b"PS C:> exit");
+        assert!(motor.tandai_baris_eksekusi(1));
+        let akhir = motor.buat_identitas_batas_grid(0, 0).unwrap();
+        assert!(motor.petakan_blok_perintah(1, &akhir).is_none());
+    }
+    #[test]
+    fn blok_tidak_boleh_mencakup_prompt_eksekusi_lain() {
+        let (mut motor, _) = buat_blok();
+        motor.terima(b"\r\nPS C:> echo lain");
+        assert!(motor.tandai_baris_eksekusi(2));
+        motor.terima(b"\r\noutput lain");
+        let akhir = motor.buat_identitas_batas_grid(4, 0).unwrap();
+        assert!(motor.petakan_blok_perintah(1, &akhir).is_none());
+        assert!(motor.petakan_blok_perintah(2, &akhir).is_some());
+    }
+    #[test]
+    fn batas_akhir_dari_motor_lain_ditolak() {
+        let (motor, _) = buat_blok();
+        let (_, akhir_lain) = buat_blok();
+        assert!(motor.petakan_blok_perintah(1, &akhir_lain).is_none());
+    }
+    #[test]
+    fn layar_alternatif_tidak_menampilkan_blok() {
+        let (mut motor, akhir) = buat_blok();
+        motor.terima(b"\x1b[?1049h");
+        assert!(motor.petakan_blok_perintah(1, &akhir).is_none());
+        motor.terima(b"\x1b[?1049l");
+        assert!(motor.petakan_blok_perintah(1, &akhir).is_some());
+    }
+    #[test]
+    fn batas_akhir_yang_terhapus_tidak_membuat_blok() {
+        let (mut motor, akhir) = buat_blok();
+        motor.terima(b"\x1b[2J\x1b[3J");
+        assert!(motor.petakan_blok_perintah(1, &akhir).is_none());
+    }
+    #[test]
+    fn viewport_kosong_dan_rentang_terbalik_ditolak() {
+        let blok = RentangBlokPerintah { nomor: 1, awal: 4, akhir: 2 };
+        assert_eq!(blok.rentang_terlihat(0, 5), None);
+        let blok = RentangBlokPerintah { nomor: 1, awal: 0, akhir: 2 };
+        assert_eq!(blok.rentang_terlihat(0, 0), None);
+    }
+}
+
+#[cfg(test)]
+mod pengujian_pemetaan_batch {
+    use super::*;
+    fn buat_dua_blok() -> (MotorTerminalVt, super::super::IdentitasBatasVt, super::super::IdentitasBatasVt) {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"PS C:> echo pertama");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\r\noutput pertama");
+        let pertama = motor.buat_identitas_batas_grid(1, 0).unwrap();
+        motor.terima(b"\r\nPS C:> echo kedua");
+        assert!(motor.tandai_baris_eksekusi(2));
+        motor.terima(b"\r\noutput kedua");
+        let kedua = motor.buat_identitas_batas_grid(3, 0).unwrap();
+        (motor, pertama, kedua)
+    }
+    #[test]
+    fn batch_sama_dengan_pemetaan_individual() {
+        let (motor, pertama, kedua) = buat_dua_blok();
+        let hasil = motor.petakan_blok_perintah_batch([(1, &pertama), (2, &kedua)]);
+        assert_eq!(
+            hasil,
+            vec![motor.petakan_blok_perintah(1, &pertama).unwrap(), motor.petakan_blok_perintah(2, &kedua).unwrap(),]
+        );
+    }
+    #[test]
+    fn batch_menolak_rentang_yang_melintasi_prompt_lain() {
+        let (motor, _, kedua) = buat_dua_blok();
+        let hasil = motor.petakan_blok_perintah_batch([(1, &kedua), (2, &kedua)]);
+        assert_eq!(hasil, vec![motor.petakan_blok_perintah(2, &kedua).unwrap()]);
+    }
+    #[test]
+    fn batch_menolak_identitas_akhir_ambigu() {
+        let (mut motor, pertama, kedua) = buat_dua_blok();
+        motor.motor.uji_identitas_sel(1, 1, Some(pertama));
+        let hasil = motor.petakan_blok_perintah_batch([(1, &pertama), (2, &kedua)]);
+        assert_eq!(hasil.len(), 1);
+        assert_eq!(hasil[0].nomor, 2);
+    }
+    #[test]
+    fn batch_menolak_identitas_awal_ambigu() {
+        let (mut motor, pertama, kedua) = buat_dua_blok();
+        let identitas = motor.penanda_baris_eksekusi[0].1;
+        motor.motor.uji_identitas_sel(0, 1, Some(identitas));
+        let hasil = motor.petakan_blok_perintah_batch([(1, &pertama), (2, &kedua)]);
+        assert_eq!(hasil.len(), 1);
+        assert_eq!(hasil[0].nomor, 2);
+    }
+    #[test]
+    fn batch_tidak_mencampur_identitas_antar_motor() {
+        let (motor, pertama, _) = buat_dua_blok();
+        let (_, _, kedua_lain) = buat_dua_blok();
+        let hasil = motor.petakan_blok_perintah_batch([(1, &pertama), (2, &kedua_lain)]);
+        assert_eq!(hasil.len(), 1);
+        assert_eq!(hasil[0].nomor, 1);
+    }
+    #[test]
+    fn batch_tetap_sesuai_setelah_scroll_grid() {
+        let (mut motor, pertama, kedua) = buat_dua_blok();
+        motor.terima(b"\r\nA\r\nB\r\nC\r\nD\r\nE");
+        let hasil = motor.petakan_blok_perintah_batch([(1, &pertama), (2, &kedua)]);
+        assert_eq!(
+            hasil,
+            vec![motor.petakan_blok_perintah(1, &pertama).unwrap(), motor.petakan_blok_perintah(2, &kedua).unwrap(),]
+        );
+        assert!(hasil[0].awal < 0);
+    }
+    #[test]
+    fn batch_menolak_layar_alternatif() {
+        let (mut motor, pertama, kedua) = buat_dua_blok();
+        motor.terima(b"\x1b[?1049h");
+        assert!(motor.petakan_blok_perintah_batch([(1, &pertama), (2, &kedua),]).is_empty());
+        motor.terima(b"\x1b[?1049l");
+        assert_eq!(motor.petakan_blok_perintah_batch([(1, &pertama), (2, &kedua),]).len(), 2);
+    }
+    #[test]
+    fn versi_identitas_terpisah_dari_generasi_arsip() {
+        let mut motor = MotorTerminalVt::baru(40, 5).unwrap();
+        motor.terima(b"PS C:> echo test");
+        let arsip = motor.generasi_riwayat();
+        let versi = motor.versi_pemetaan_blok();
+        assert!(motor.tandai_baris_eksekusi(1));
+        assert_ne!(motor.versi_pemetaan_blok(), versi);
+        assert_eq!(motor.generasi_riwayat(), arsip);
+        let versi = motor.versi_pemetaan_blok();
+        assert!(motor.buat_identitas_batas_grid(0, 1).is_some());
+        assert_ne!(motor.versi_pemetaan_blok(), versi);
+        assert_eq!(motor.generasi_riwayat(), arsip);
+    }
+}
+
+#[cfg(test)]
+mod pengujian_indeks_navigasi_perintah {
+    use super::*;
+    #[test]
+    fn sesi_tanpa_eksekusi_memiliki_indeks_kosong() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"output biasa\r\nPS C:> ");
+        assert!(motor.indeks_navigasi_perintah().is_empty());
+    }
+    #[test]
+    fn indeks_diurutkan_berdasarkan_posisi_grid() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"PS C:> echo pertama");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\r\npertama\r\nPS C:> echo kedua");
+        assert!(motor.tandai_baris_eksekusi(2));
+        motor.terima(b"\r\nkedua\r\nPS C:> echo ketiga");
+        assert!(motor.tandai_baris_eksekusi(3));
+        assert_eq!(motor.indeks_navigasi_perintah(), vec![(1, 0), (2, 2), (3, 4)]);
+    }
+    #[test]
+    fn perintah_identik_tetap_memiliki_tujuan_berbeda() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"PS C:> echo test");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\r\ntest\r\nPS C:> echo test");
+        assert!(motor.tandai_baris_eksekusi(2));
+        assert_eq!(motor.indeks_navigasi_perintah(), vec![(1, 0), (2, 2)]);
+    }
+    #[test]
+    fn perintah_tanpa_output_dapat_dinavigasi() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"PS C:> Start-Sleep 5");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\r\nPS C:> ");
+        assert_eq!(motor.indeks_navigasi_perintah(), vec![(1, 0)]);
+    }
+    #[test]
+    fn perintah_di_riwayat_ram_tetap_dapat_dinavigasi() {
+        let mut motor = MotorTerminalVt::baru(40, 3).unwrap();
+        motor.terima(b"PS C:> echo test");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\r\nA\r\nB\r\nC\r\nD");
+        assert!(motor.jumlah_baris_riwayat() > 0);
+        let hasil = motor.indeks_navigasi_perintah();
+        assert_eq!(hasil, vec![(1, 0)]);
+        motor.geser_riwayat(2);
+        assert_eq!(motor.indeks_navigasi_perintah(), hasil);
+    }
+    #[test]
+    fn identitas_yang_ambigu_tidak_menjadi_tujuan() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"PS C:> echo test");
+        assert!(motor.tandai_baris_eksekusi(1));
+        let identitas = motor.penanda_baris_eksekusi[0].1;
+        motor.motor.uji_identitas_sel(0, 1, Some(identitas));
+        assert!(motor.indeks_navigasi_perintah().is_empty());
+    }
+    #[test]
+    fn identitas_yang_hilang_tidak_menjadi_tujuan() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"PS C:> echo test");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.motor.uji_identitas_sel(0, 0, None);
+        assert!(motor.indeks_navigasi_perintah().is_empty());
+    }
+    #[test]
+    fn alternate_screen_menonaktifkan_indeks() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"PS C:> echo test");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\x1b[?1049h");
+        assert!(motor.indeks_navigasi_perintah().is_empty());
+        motor.terima(b"\x1b[?1049l");
+        assert_eq!(motor.indeks_navigasi_perintah(), vec![(1, 0)]);
+    }
+    #[test]
+    fn synchronized_output_dengan_buffer_menonaktifkan_indeks() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"PS C:> echo test");
+        assert!(motor.tandai_baris_eksekusi(1));
+        assert_eq!(motor.indeks_navigasi_perintah(), vec![(1, 0)]);
+        motor.terima(b"\x1b[?2026h");
+        assert!(motor.motor.uji_batas_sinkronisasi().is_some());
+        motor.terima(b"\r\noutput tertunda");
+        assert!(motor.motor.uji_jumlah_aksi_sinkronisasi() > 0);
+        assert!(motor.indeks_navigasi_perintah().is_empty());
+        motor.terima(b"\x1b[?2026l");
+        assert!(motor.motor.uji_batas_sinkronisasi().is_none());
+        assert_eq!(motor.indeks_navigasi_perintah(), vec![(1, 0)]);
+        assert_eq!(motor.baris_layar()[1], "output tertunda");
+    }
+    #[test]
+    fn synchronized_output_menonaktifkan_indeks_sementara() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"PS C:> echo test");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\x1b[?2026h");
+        assert!(motor.indeks_navigasi_perintah().is_empty());
+        motor.terima(b"\x1b[?2026l");
+        assert_eq!(motor.indeks_navigasi_perintah(), vec![(1, 0)]);
+    }
+    #[test]
+    fn penghapusan_scrollback_menghapus_tujuan_lama() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"PS C:> echo test");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\x1b[2J\x1b[3J");
+        assert!(motor.indeks_navigasi_perintah().is_empty());
+    }
+    #[test]
+    fn indeks_terisolasi_antar_motor() {
+        let mut pertama = MotorTerminalVt::baru(40, 8).unwrap();
+        let kedua = MotorTerminalVt::baru(40, 8).unwrap();
+        pertama.terima(b"PS C:> echo test");
+        assert!(pertama.tandai_baris_eksekusi(1));
+        assert_eq!(pertama.indeks_navigasi_perintah(), vec![(1, 0)]);
+        assert!(kedua.indeks_navigasi_perintah().is_empty());
+    }
+    #[test]
+    fn indeks_tidak_melebihi_batas_penanda_eksekusi() {
+        let mut motor = MotorTerminalVt::baru(40, 140).unwrap();
+        for nomor in 1..=129u64 {
+            motor.terima(b"PS C:> echo test");
+            assert!(motor.tandai_baris_eksekusi(nomor));
+            motor.terima(b"\r\n");
+        }
+        let hasil = motor.indeks_navigasi_perintah();
+        assert_eq!(hasil.len(), BATAS_PENANDA_EKSEKUSI);
+        assert_eq!(hasil.first(), Some(&(2, 1)));
+        assert_eq!(hasil.last(), Some(&(129, 128)));
+    }
+    #[test]
+    fn nomor_eksekusi_duplikat_ditolak() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"PS C:> echo pertama");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\r\nPS C:> echo kedua");
+        assert!(motor.tandai_baris_eksekusi(1));
+        assert!(motor.indeks_navigasi_perintah().is_empty());
+    }
+    #[test]
+    fn beberapa_identitas_pada_baris_yang_sama_ditolak() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"PS C:> echo pertama");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\r\nPS C:> echo kedua");
+        assert!(motor.tandai_baris_eksekusi(2));
+        let identitas = motor.penanda_baris_eksekusi[1].1;
+        motor.motor.uji_identitas_sel(1, 0, None);
+        motor.motor.uji_identitas_sel(0, 1, Some(identitas));
+        assert!(motor.indeks_navigasi_perintah().is_empty());
+    }
+    #[test]
+    fn indeks_tidak_mengubah_grid_dan_generasi_arsip() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"PS C:> echo test");
+        assert!(motor.tandai_baris_eksekusi(1));
+        let teks = motor.semua_baris();
+        let generasi = motor.generasi_riwayat();
+        let versi = motor.versi_pemetaan_blok();
+        let kursor = motor.posisi_kursor();
+        assert_eq!(motor.indeks_navigasi_perintah(), vec![(1, 0)]);
+        assert_eq!(motor.semua_baris(), teks);
+        assert_eq!(motor.generasi_riwayat(), generasi);
+        assert_eq!(motor.versi_pemetaan_blok(), versi);
+        assert_eq!(motor.posisi_kursor(), kursor);
+    }
+}
+
+#[cfg(test)]
+mod pengujian_guard_sinkronisasi_navigasi {
+    use super::*;
+    #[test]
+    fn guard_mendeteksi_sinkronisasi_sebelum_buffer_terisi() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        assert!(!motor.sinkronisasi_output_aktif());
+        motor.terima(b"\x1b[?2026h");
+        assert!(motor.sinkronisasi_output_aktif());
+        assert_eq!(motor.motor.uji_jumlah_aksi_sinkronisasi(), 0);
+        assert!(motor.posisi_batas_shell().is_none());
+        motor.terima(b"\x1b[?2026l");
+        assert!(!motor.sinkronisasi_output_aktif());
+        assert!(motor.posisi_batas_shell().is_some());
+    }
+    #[test]
+    fn guard_dipulihkan_setelah_timeout_sinkronisasi() {
+        let mut motor = MotorTerminalVt::baru(40, 8).unwrap();
+        motor.terima(b"\x1b[?2026h");
+        motor.terima(b"output");
+        assert!(motor.sinkronisasi_output_aktif());
+        let batas = motor.motor.uji_batas_sinkronisasi().unwrap();
+        assert!(motor.periksa_timeout_sinkronisasi(batas));
+        assert!(!motor.sinkronisasi_output_aktif());
+        assert!(motor.posisi_batas_shell().is_some());
+        assert_eq!(motor.baris_layar()[0], "output");
+    }
+}
+
+#[cfg(test)]
+mod pengujian_cache_indeks_navigasi {
+    use super::*;
+    fn buat_motor() -> MotorTerminalVt {
+        let mut motor = MotorTerminalVt::baru(60, 8).unwrap();
+        motor.terima(b"PS C:> echo pertama");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\r\noutput\r\nPS C:> echo kedua");
+        assert!(motor.tandai_baris_eksekusi(2));
+        motor.terima(b"\r\noutput\r\n");
+        motor
+    }
+    fn jumlah_pembaruan(motor: &MotorTerminalVt) -> usize {
+        motor.cache_navigasi_perintah.borrow().jumlah_pembaruan
+    }
+    #[test]
+    fn motor_tanpa_penanda_tidak_membangun_cache() {
+        let motor = MotorTerminalVt::baru(60, 8).unwrap();
+        assert!(motor.indeks_navigasi_perintah().is_empty());
+        assert_eq!(motor.posisi_navigasi_perintah(1), None);
+        assert_eq!(jumlah_pembaruan(&motor), 0);
+    }
+    #[test]
+    fn permintaan_berulang_menggunakan_cache_yang_sama() {
+        let motor = buat_motor();
+        for _ in 0..20 {
+            assert_eq!(motor.indeks_navigasi_perintah(), vec![(1, 0), (2, 2)]);
+            assert_eq!(motor.posisi_navigasi_perintah(1), Some(0));
+            assert_eq!(motor.posisi_navigasi_perintah(2), Some(2));
+            assert_eq!(motor.posisi_navigasi_perintah(99), None);
+        }
+        assert_eq!(jumlah_pembaruan(&motor), 1);
+    }
+    #[test]
+    fn scroll_viewport_tidak_membangun_ulang_cache() {
+        let mut motor = buat_motor();
+        motor.terima(b"A\r\nB\r\nC\r\nD\r\nE");
+        let sebelum = motor.indeks_navigasi_perintah();
+        assert!(motor.jumlah_baris_riwayat() > 0);
+        motor.geser_riwayat(1);
+        assert_eq!(motor.indeks_navigasi_perintah(), sebelum);
+        assert_eq!(jumlah_pembaruan(&motor), 1);
+        motor.kembali_ke_bawah();
+        assert_eq!(motor.indeks_navigasi_perintah(), sebelum);
+        assert_eq!(jumlah_pembaruan(&motor), 1);
+    }
+    #[test]
+    fn output_baru_memperbarui_cache() {
+        let mut motor = buat_motor();
+        motor.indeks_navigasi_perintah();
+        motor.terima(b"output tambahan");
+        assert_eq!(motor.indeks_navigasi_perintah(), motor.hitung_indeks_navigasi_perintah());
+        assert_eq!(jumlah_pembaruan(&motor), 2);
+    }
+    #[test]
+    fn resize_memvalidasi_ulang_identitas_grid() {
+        let mut motor = buat_motor();
+        motor.indeks_navigasi_perintah();
+        assert!(motor.ubah_ukuran(40, 8));
+        assert_eq!(motor.indeks_navigasi_perintah(), motor.hitung_indeks_navigasi_perintah());
+        assert_eq!(jumlah_pembaruan(&motor), 2);
+    }
+    #[test]
+    fn penanda_baru_memperbarui_cache_tanpa_output() {
+        let mut motor = MotorTerminalVt::baru(60, 8).unwrap();
+        motor.terima(b"PS C:> echo pertama");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\r\nPS C:> echo kedua");
+        assert_eq!(motor.indeks_navigasi_perintah(), vec![(1, 0)]);
+        let generasi = motor.generasi_riwayat();
+        assert!(motor.tandai_baris_eksekusi(2));
+        assert_eq!(motor.generasi_riwayat(), generasi);
+        assert_eq!(motor.indeks_navigasi_perintah(), vec![(1, 0), (2, 1)]);
+        assert_eq!(jumlah_pembaruan(&motor), 2);
+    }
+    #[test]
+    fn pengarsipan_menghapus_target_yang_keluar_dari_ram() {
+        let mut motor = MotorTerminalVt::baru(60, 3).unwrap();
+        motor.terima(b"PS C:> echo test");
+        assert!(motor.tandai_baris_eksekusi(1));
+        motor.terima(b"\r\nA\r\nB\r\nC\r\nD");
+        assert_eq!(motor.posisi_navigasi_perintah(1), Some(0));
+        let batch = motor.siapkan_batch_arsip(1);
+        let generasi = motor.generasi_riwayat();
+        assert_eq!(batch, vec!["PS C:> echo test"]);
+        assert!(motor.konfirmasi_batch_arsip_terverifikasi(generasi, &batch,));
+        assert_eq!(motor.posisi_navigasi_perintah(1), None);
+        assert!(motor.indeks_navigasi_perintah().is_empty());
+        assert_eq!(jumlah_pembaruan(&motor), 2);
+    }
+    #[test]
+    fn alternate_screen_tidak_menggunakan_cache_utama() {
+        let mut motor = buat_motor();
+        let sebelum = motor.indeks_navigasi_perintah();
+        motor.terima(b"\x1b[?1049h");
+        assert!(motor.indeks_navigasi_perintah().is_empty());
+        assert_eq!(motor.posisi_navigasi_perintah(1), None);
+        assert_eq!(jumlah_pembaruan(&motor), 1);
+        motor.terima(b"\x1b[?1049l");
+        assert_eq!(motor.indeks_navigasi_perintah(), sebelum);
+        assert_eq!(jumlah_pembaruan(&motor), 2);
+    }
+    #[test]
+    fn synchronized_output_menangguhkan_cache() {
+        let mut motor = buat_motor();
+        assert_eq!(motor.posisi_navigasi_perintah(1), Some(0));
+        motor.terima(b"\x1b[?2026h");
+        assert_eq!(motor.posisi_navigasi_perintah(1), None);
+        assert!(motor.indeks_navigasi_perintah().is_empty());
+        assert_eq!(jumlah_pembaruan(&motor), 1);
+        motor.terima(b"output tertunda");
+        assert_eq!(motor.posisi_navigasi_perintah(1), None);
+        assert_eq!(jumlah_pembaruan(&motor), 1);
+        motor.terima(b"\x1b[?2026l");
+        assert_eq!(motor.posisi_navigasi_perintah(1), Some(0));
+        assert_eq!(jumlah_pembaruan(&motor), 2);
+    }
+    #[test]
+    fn cache_terisolasi_antar_motor() {
+        let pertama = buat_motor();
+        let kedua = buat_motor();
+        pertama.indeks_navigasi_perintah();
+        assert_eq!(jumlah_pembaruan(&pertama), 1);
+        assert_eq!(jumlah_pembaruan(&kedua), 0);
+        assert_eq!(kedua.posisi_navigasi_perintah(2), Some(2));
+        assert_eq!(jumlah_pembaruan(&pertama), 1);
+        assert_eq!(jumlah_pembaruan(&kedua), 1);
+    }
+}
+
+#[cfg(test)]
+mod rel004b4_clear_tests {
+    use super::*;
+    #[test]
+    fn ed2_riwayat_sesi_tidak_menggandakan_layar_kosong() {
+        let mut motor = MotorTerminalVt::baru(8, 3).unwrap();
+        motor.terima(b"A\r\nB\x1b[2J");
+        assert_eq!(motor.salin_riwayat_akhir().unwrap(), ["A", "B"]);
+        assert_eq!(motor.baris_layar(), ["", "", ""]);
+        motor.terima(b"\x1b[2J");
+        assert_eq!(motor.salin_riwayat_akhir().unwrap(), ["A", "B"]);
+        motor.terima(b"\x1b[?1049hX\x1b[2J\x1b[?1049l");
+        assert_eq!(motor.salin_riwayat_akhir().unwrap(), ["A", "B"]);
+        motor.terima(b"\x1b[3J");
+        assert_eq!(motor.jumlah_baris_riwayat(), 0);
     }
 }

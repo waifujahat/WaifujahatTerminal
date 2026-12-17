@@ -53,3 +53,32 @@ impl ModeInputWin32 {
     pub fn aktif(&self) -> bool { self.penerima.aktif }
     pub fn generasi(&self) -> u64 { self.penerima.generasi }
 }
+
+#[cfg(test)]
+mod rel002b_tests {
+    use super::*;
+    #[test]
+    fn rel002b_win32_payload_bukan_perintah() {
+        let mut mode = ModeInputWin32::baru();
+        mode.terima(b"\x1b]0;\x1b[?9001h\x07");
+        assert!(!mode.aktif());
+        mode.terima(b"\x1b[?9001h");
+        assert!(mode.aktif());
+        mode.terima(b"\x1bP\x1bc\x1b\\");
+        assert!(mode.aktif());
+        assert_eq!(mode.generasi(), 1);
+    }
+    #[test]
+    fn rel002b_win32_parameter_invalid_dan_pemulihan() {
+        let mut mode = ModeInputWin32::baru();
+        for data in [b"\x1b[?9001:2h".as_slice(), b"\x1b[?9001;65536h", b"\x1b[?9001 h"] {
+            mode.terima(data);
+            assert!(!mode.aktif());
+        }
+        mode.terima(b"\x1b[?25;9001;1004h");
+        assert!(mode.aktif());
+        mode.terima(b"\x1bc");
+        assert!(!mode.aktif());
+        assert_eq!(mode.generasi(), 2);
+    }
+}

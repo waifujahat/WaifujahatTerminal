@@ -110,3 +110,34 @@ impl PenyimpanWorkspace {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod pengujian_pembuangan_workspace {
+    use std::fs;
+    use super::PenyimpananRuangKerja;
+    #[test]
+    fn menghapus_workspace_yang_ada() {
+        let sementara = tempfile::tempdir().unwrap();
+        let jalur = sementara.path().join("workspace.toml");
+        fs::write(&jalur, "versi = 1").unwrap();
+        let penyimpanan = PenyimpananRuangKerja::baru(&jalur);
+        assert!(penyimpanan.hapus().unwrap());
+        assert!(!jalur.exists());
+    }
+    #[test]
+    fn menghapus_workspace_kosong_secara_idempoten() {
+        let sementara = tempfile::tempdir().unwrap();
+        let penyimpanan = PenyimpananRuangKerja::baru(sementara.path().join("workspace.toml"));
+        assert!(!penyimpanan.hapus().unwrap());
+        assert!(!penyimpanan.hapus().unwrap());
+    }
+    #[test]
+    fn menolak_menghapus_direktori_bernama_workspace() {
+        let sementara = tempfile::tempdir().unwrap();
+        let jalur = sementara.path().join("workspace.toml");
+        fs::create_dir(&jalur).unwrap();
+        let penyimpanan = PenyimpananRuangKerja::baru(&jalur);
+        assert!(penyimpanan.hapus().is_err());
+        assert!(jalur.is_dir());
+    }
+}

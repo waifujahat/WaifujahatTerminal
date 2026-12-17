@@ -143,3 +143,193 @@ impl PenulisArsip {
         }
     }
 }
+
+#[cfg(test)]
+mod pengujian {
+    use std::{fs, thread, time::{Duration, Instant}};
+    use super::*;
+    #[test]
+    fn penghapusan_nonblocking_menyelesaikan_antrean() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        let catatan = direktori.path().join("catatan.txt");
+        fs::write(&catatan, "tetap ada").unwrap();
+        penulis.kirim_batch(vec!["Baris pertama".to_owned(), "Baris kedua".to_owned()]).unwrap();
+        let mut tugas = penulis.mulai_penghapusan_arsip().unwrap();
+        let batas = Instant::now() + Duration::from_secs(5);
+        let hasil = loop {
+            if let Some(hasil) = tugas.periksa() {
+                break hasil;
+            }
+            assert!(Instant::now() < batas, "Tugas penghapusan melewati batas waktu");
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert!(hasil.is_ok());
+        assert!(tugas.periksa().is_none());
+        assert!(!direktori.path().join("scrollback.log").exists());
+        assert_eq!(fs::read_to_string(catatan).unwrap(), "tetap ada");
+    }
+    #[test]
+    fn penghapusan_nonblocking_melaporkan_kegagalan_worker() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        let berhasil = penulis.kirim_batch_dengan_konfirmasi(vec!["Baris tersimpan".to_owned()]).unwrap();
+        assert!(berhasil.recv_timeout(Duration::from_secs(5)).unwrap().is_ok());
+        let jalur = direktori.path().join("scrollback.log");
+        assert!(jalur.exists());
+        let gagal = penulis.kirim_batch_dengan_konfirmasi(vec!["Baris\nterlarang".to_owned()]).unwrap();
+        assert!(gagal.recv_timeout(Duration::from_secs(5)).unwrap().is_err());
+        let tugas = penulis.mulai_penghapusan_arsip().unwrap();
+        assert!(tugas.tunggu().is_err());
+        assert!(!jalur.exists());
+    }
+    #[test]
+    fn menghapus_arsip_setelah_pekerja_selesai() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        let catatan = direktori.path().join("catatan.txt");
+        fs::write(&catatan, "dipertahankan").unwrap();
+        penulis.kirim_batch(vec!["Baris pertama".to_owned(), "Baris kedua".to_owned()]).unwrap();
+        penulis.selesaikan_dan_hapus_arsip().unwrap();
+        assert!(!direktori.path().join("scrollback.log").exists());
+        assert_eq!(fs::read_to_string(&catatan).unwrap(), "dipertahankan");
+    }
+    #[test]
+    fn kegagalan_worker_tetap_mencoba_menghapus_arsip() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        let berhasil = penulis.kirim_batch_dengan_konfirmasi(vec!["Baris tersimpan".to_owned()]).unwrap();
+        assert!(berhasil.recv_timeout(Duration::from_secs(5)).unwrap().is_ok());
+        let jalur = direktori.path().join("scrollback.log");
+        assert!(jalur.exists());
+        let gagal = penulis.kirim_batch_dengan_konfirmasi(vec!["Baris\nterlarang".to_owned()]).unwrap();
+        assert!(gagal.recv_timeout(Duration::from_secs(5)).unwrap().is_err());
+        assert!(penulis.selesaikan_dan_hapus_arsip().is_err());
+        assert!(!jalur.exists());
+    }
+    #[test]
+    fn mengirim_baris_ke_pekerja() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        penulis.kirim_baris("Baris pertama").unwrap();
+        penulis.kirim_baris("Baris kedua").unwrap();
+        penulis.selesaikan().unwrap();
+        let isi = fs::read_to_string(direktori.path().join("scrollback.log")).unwrap();
+        assert_eq!(isi, "Baris pertama\nBaris kedua\n");
+    }
+    #[test]
+    fn menyimpan_unicode_tanpa_perubahan() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        penulis.kirim_baris("Terminal 日本語 ✓").unwrap();
+        penulis.selesaikan().unwrap();
+        let isi = fs::read_to_string(direktori.path().join("scrollback.log")).unwrap();
+        assert_eq!(isi, "Terminal 日本語 ✓\n");
+    }
+    #[test]
+    fn memisahkan_arsip_antar_sesi() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip_a = ArsipRiwayat::baru(direktori.path().join("sesi-a")).unwrap();
+        let arsip_b = ArsipRiwayat::baru(direktori.path().join("sesi-b")).unwrap();
+        let penulis_a = PenulisArsip::baru(arsip_a).unwrap();
+        let penulis_b = PenulisArsip::baru(arsip_b).unwrap();
+        penulis_a.kirim_baris("PowerShell").unwrap();
+        penulis_b.kirim_baris("SSH").unwrap();
+        penulis_a.selesaikan().unwrap();
+        penulis_b.selesaikan().unwrap();
+        let isi_a = fs::read_to_string(direktori.path().join("sesi-a/scrollback.log")).unwrap();
+        let isi_b = fs::read_to_string(direktori.path().join("sesi-b/scrollback.log")).unwrap();
+        assert_eq!(isi_a, "PowerShell\n");
+        assert_eq!(isi_b, "SSH\n");
+    }
+    #[test]
+    fn menolak_baris_terlalu_panjang() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        let teks = "A".repeat(BATAS_PANJANG_BARIS + 1);
+        assert!(penulis.kirim_baris(&teks).is_err());
+        penulis.selesaikan().unwrap();
+        assert!(!direktori.path().join("scrollback.log").exists());
+    }
+    #[test]
+    fn melaporkan_kegagalan_penulisan() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        let konfirmasi = penulis.kirim_batch_dengan_konfirmasi(vec!["Baris\nterlarang".to_owned()]).unwrap();
+        let hasil = konfirmasi.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(hasil.is_err());
+        assert!(penulis.ambil_kesalahan().is_some());
+        assert!(penulis.selesaikan().is_err());
+    }
+    #[test]
+    fn mengirim_batch_dalam_urutan_yang_benar() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        penulis
+            .kirim_batch(vec!["Baris pertama".to_owned(), "Baris kedua".to_owned(), "Baris ketiga".to_owned()])
+            .unwrap();
+        penulis.selesaikan().unwrap();
+        let isi = fs::read_to_string(direktori.path().join("scrollback.log")).unwrap();
+        assert_eq!(isi, "Baris pertama\nBaris kedua\nBaris ketiga\n");
+    }
+    #[test]
+    fn menolak_seluruh_batch_yang_terlalu_besar() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        let baris = vec!["A".repeat(BATAS_PANJANG_BARIS); 5];
+        assert!(penulis.kirim_batch(baris).is_err());
+        penulis.selesaikan().unwrap();
+        assert!(!direktori.path().join("scrollback.log").exists());
+    }
+    #[test]
+    fn konfirmasi_dikirim_setelah_batch_ditulis() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        let konfirmasi =
+            penulis.kirim_batch_dengan_konfirmasi(vec!["Baris pertama".to_owned(), "Baris kedua".to_owned()]).unwrap();
+        let hasil = konfirmasi.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(hasil.is_ok());
+        let isi = fs::read_to_string(direktori.path().join("scrollback.log")).unwrap();
+        assert_eq!(isi, "Baris pertama\nBaris kedua\n");
+        penulis.selesaikan().unwrap();
+    }
+    #[test]
+    fn konfirmasi_melaporkan_kegagalan_worker() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        let konfirmasi =
+            penulis.kirim_batch_dengan_konfirmasi(vec!["Baris dengan\nkarakter terlarang".to_owned()]).unwrap();
+        let hasil = konfirmasi.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(hasil.is_err());
+        assert!(penulis.selesaikan().is_err());
+    }
+    #[test]
+    fn batch_tidak_valid_tidak_ditulis_sebagian() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        let penulis = PenulisArsip::baru(arsip).unwrap();
+        let konfirmasi = penulis
+            .kirim_batch_dengan_konfirmasi(vec![
+                "Baris pertama valid".to_owned(),
+                "Baris kedua valid".to_owned(),
+                "Baris\nketiga tidak valid".to_owned(),
+            ])
+            .unwrap();
+        let hasil = konfirmasi.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(hasil.is_err());
+        assert!(!direktori.path().join("scrollback.log").exists());
+        assert!(penulis.selesaikan().is_err());
+    }
+}

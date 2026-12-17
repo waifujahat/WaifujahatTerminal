@@ -181,3 +181,169 @@ impl ArsipRiwayat {
         }
     }
 }
+
+#[cfg(test)]
+mod pengujian {
+    use super::*;
+    #[test]
+    fn semua_pembacaan_menolak_arsip_melebihi_batas() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::dengan_batas(direktori.path(), 4, 1).unwrap();
+        fs::write(arsip.jalur_berkas(0), "abcd\n").unwrap();
+        assert!(arsip.kunjungi_baris(|_| panic!("Baris berlebih tidak boleh diteruskan")).is_err());
+        assert!(arsip.jumlah_baris_tersedia().is_err());
+        assert!(arsip.baca_baris_terakhir(1).is_err());
+        fs::write(arsip.jalur_berkas(0), "a\r\nb").unwrap();
+        assert_eq!(arsip.jumlah_baris_tersedia().unwrap(), 2);
+        assert_eq!(arsip.baca_baris_terakhir(2).unwrap(), vec!["a", "b"]);
+    }
+    #[test]
+    fn pembacaan_menolak_pertumbuhan_arsip_saat_dibaca() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::dengan_batas(direktori.path(), 4, 1).unwrap();
+        let jalur = arsip.jalur_berkas(0);
+        fs::write(&jalur, "a\n").unwrap();
+        let mut jumlah = 0;
+        let hasil = arsip.kunjungi_baris(|baris| {
+            assert_eq!(baris, "a");
+            jumlah += 1;
+            OpenOptions::new().append(true).open(&jalur)?.write_all(b"bbb\n")?;
+            Ok(true)
+        });
+        assert!(hasil.is_err());
+        assert_eq!(jumlah, 1);
+    }
+    #[test]
+    fn penghapusan_menghapus_rotasi_tanpa_menyentuh_berkas_lain() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::dengan_batas(direktori.path(), 6, 3).unwrap();
+        for baris in ["AAAA", "BBBB", "CCCC", "DDDD"] {
+            arsip.simpan_baris(baris).unwrap();
+        }
+        for indeks in 0..3 {
+            assert!(arsip.jalur_berkas(indeks).exists());
+        }
+        let bukan_arsip = direktori.path().join("konfigurasi.txt");
+        fs::write(&bukan_arsip, "tetap ada").unwrap();
+        arsip.hapus_semua_berkas().unwrap();
+        for indeks in 0..3 {
+            assert!(!arsip.jalur_berkas(indeks).exists());
+        }
+        assert_eq!(fs::read_to_string(&bukan_arsip).unwrap(), "tetap ada");
+        assert!(arsip.baca_baris_terakhir(10).unwrap().is_empty());
+        arsip.simpan_baris("EEEE").unwrap();
+        assert_eq!(arsip.baca_baris_terakhir(10).unwrap(), vec!["EEEE"]);
+    }
+    #[test]
+    fn penghapusan_idempoten_pada_arsip_kosong() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        arsip.hapus_semua_berkas().unwrap();
+        arsip.hapus_semua_berkas().unwrap();
+        assert_eq!(fs::read_dir(direktori.path()).unwrap().count(), 0);
+    }
+    #[test]
+    fn menyimpan_baris_unicode() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        arsip.simpan_baris("Terminal 日本語 ✓").unwrap();
+        assert_eq!(arsip.baca_baris_terakhir(1).unwrap(), vec!["Terminal 日本語 ✓"]);
+    }
+    #[test]
+    fn merotasi_arsip_berdasarkan_ukuran() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::dengan_batas(direktori.path(), 6, 3).unwrap();
+        for baris in ["AAAA", "BBBB", "CCCC", "DDDD"] {
+            arsip.simpan_baris(baris).unwrap();
+        }
+        assert_eq!(arsip.baca_baris_terakhir(10).unwrap(), vec!["BBBB", "CCCC", "DDDD"]);
+    }
+    #[test]
+    fn menolak_baris_melebihi_batas() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::dengan_batas(direktori.path(), 4, 2).unwrap();
+        assert!(arsip.simpan_baris("ABCD").is_err());
+        assert!(!direktori.path().join("scrollback.log").exists());
+    }
+    #[test]
+    fn menolak_karakter_kontrol() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        assert!(arsip.simpan_baris("Baris\nterlarang").is_err());
+        assert!(arsip.simpan_baris("Baris\rterlarang").is_err());
+        assert!(arsip.simpan_baris("Baris\tvalid").is_ok());
+    }
+    #[test]
+    fn mempertahankan_arsip_setelah_dibuka_kembali() {
+        let direktori = tempfile::tempdir().unwrap();
+        {
+            let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+            arsip.simpan_baris("Baris pertama").unwrap();
+        }
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        arsip.simpan_baris("Baris kedua").unwrap();
+        assert_eq!(arsip.baca_baris_terakhir(2).unwrap(), vec!["Baris pertama", "Baris kedua"]);
+    }
+    #[test]
+    fn membaca_arsip_dalam_urutan_kronologis() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::dengan_batas(direktori.path(), 6, 3).unwrap();
+        for baris in ["AAAA", "BBBB", "CCCC", "DDDD"] {
+            arsip.simpan_baris(baris).unwrap();
+        }
+        assert_eq!(arsip.baca_baris_terakhir(10).unwrap(), vec!["BBBB", "CCCC", "DDDD"]);
+        assert_eq!(arsip.baca_baris_terakhir(2).unwrap(), vec!["CCCC", "DDDD"]);
+    }
+    #[test]
+    fn pembacaan_arsip_kosong_dan_batas() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        assert!(arsip.baca_baris_terakhir(5).unwrap().is_empty());
+        assert!(arsip.baca_baris_terakhir(0).unwrap().is_empty());
+        assert!(arsip.baca_baris_terakhir(10_001).is_err());
+        arsip.simpan_baris("日本語 ✓").unwrap();
+        assert_eq!(arsip.baca_baris_terakhir(1).unwrap(), vec!["日本語 ✓"]);
+    }
+    #[test]
+    fn menyinkronkan_arsip_setelah_penulisan() {
+        let direktori = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(direktori.path()).unwrap();
+        assert!(arsip.sinkronkan().is_err());
+        arsip.simpan_baris("Riwayat tersimpan").unwrap();
+        assert!(arsip.sinkronkan().is_ok());
+        assert_eq!(arsip.baca_baris_terakhir(1).unwrap(), vec!["Riwayat tersimpan"]);
+    }
+}
+
+#[cfg(test)]
+mod pengujian_jumlah_arsip {
+    use super::ArsipRiwayat;
+    use std::fs;
+    #[test]
+    fn menghitung_arsip_kosong_unicode_dan_baris_kosong() {
+        let sementara = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(sementara.path()).unwrap();
+        assert_eq!(arsip.jumlah_baris_tersedia().unwrap(), 0);
+        arsip.simpan_baris("日本語").unwrap();
+        arsip.simpan_baris("").unwrap();
+        assert_eq!(arsip.jumlah_baris_tersedia().unwrap(), 2);
+    }
+    #[test]
+    fn menghitung_hanya_baris_yang_bertahan_setelah_rotasi() {
+        let sementara = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::dengan_batas(sementara.path(), 6, 3).unwrap();
+        for baris in ["AAAA", "BBBB", "CCCC", "DDDD"] {
+            arsip.simpan_baris(baris).unwrap();
+        }
+        assert_eq!(arsip.jumlah_baris_tersedia().unwrap(), 3);
+        assert_eq!(arsip.baca_baris_terakhir(10).unwrap(), ["BBBB", "CCCC", "DDDD"]);
+    }
+    #[test]
+    fn baris_terakhir_tanpa_newline_tetap_dihitung() {
+        let sementara = tempfile::tempdir().unwrap();
+        let arsip = ArsipRiwayat::baru(sementara.path()).unwrap();
+        fs::write(sementara.path().join("scrollback.log"), b"lengkap\ntanpa-newline").unwrap();
+        assert_eq!(arsip.jumlah_baris_tersedia().unwrap(), 2);
+        assert_eq!(arsip.baca_baris_terakhir(10).unwrap(), ["lengkap", "tanpa-newline"]);
+    }
+}

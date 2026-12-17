@@ -5,6 +5,7 @@
  * Purpose: Selects whether to preserve or discard the current session
  */
 
+use waifujahat_terminal::lokalisasi::{Kunci, PesanDialog};
 use gpui::{Context, CursorStyle, IntoElement, MouseButton, Window, div, prelude::*, px, rgb, rgba};
 use super::{JendelaTerminal, workspace::AutosaveWorkspace};
 
@@ -39,7 +40,7 @@ impl JendelaTerminal {
             }
             PilihanPenutupan::Simpan => {
                 if self.penutupan_tab.is_some() {
-                    self.pesan_penutupan = Some("Tunggu penutupan tab selesai sebelum menyimpan workspace".into());
+                    self.pesan_penutupan = Some(PesanDialog::TungguTab);
                     konteks.notify();
                     return;
                 }
@@ -50,21 +51,18 @@ impl JendelaTerminal {
                             || ruang.mouse_tui_ditekan.is_some())
                 });
                 if sesi_sibuk {
-                    self.pesan_penutupan = Some(
-                        "Masih ada perintah atau aplikasi interaktif yang berjalan. Selesaikan dahulu sebelum menyimpan."
-                            .to_owned(),
-                    );
+                    self.pesan_penutupan = Some(PesanDialog::SesiSibuk);
                     konteks.notify();
                     return;
                 }
                 if self.penyimpan_workspace.is_none() {
-                    self.pesan_penutupan = Some("Penyimpan workspace tidak tersedia".to_owned());
+                    self.pesan_penutupan = Some(PesanDialog::PenyimpanTidakAda);
                     konteks.notify();
                     return;
                 }
                 if let Some(kesalahan) = &self.kesalahan_penyelesaian_arsip {
                     self.pesan_penutupan =
-                        Some(format!("Finalisasi arsip pernah gagal: {kesalahan}. Arsip tidak akan diabaikan."));
+                        Some(PesanDialog::ArsipPernahGagal(kesalahan.clone()));
                     konteks.notify();
                     return;
                 }
@@ -72,7 +70,7 @@ impl JendelaTerminal {
                     if let Some(sesi) = ruang.sesi.as_ref()
                         && let Err(kesalahan) = sesi.kirim("exit\r")
                     {
-                        self.pesan_penutupan = Some(format!("Gagal meminta sesi keluar: {kesalahan:#}"));
+                        self.pesan_penutupan = Some(PesanDialog::MintaKeluarGagal(format!("{kesalahan:#}")));
                         konteks.notify();
                         return;
                     }
@@ -80,7 +78,7 @@ impl JendelaTerminal {
                 self.penutupan_simpan_berjalan = true;
                 self.awal_penutupan_simpan = Some(std::time::Instant::now());
                 self.pesan_penutupan =
-                    Some("Menunggu shell keluar dan menyelesaikan arsip sebelum menutup jendela".to_owned());
+                    Some(PesanDialog::TungguShell);
                 konteks.notify();
             }
             PilihanPenutupan::JanganSimpan => {
@@ -94,7 +92,7 @@ impl JendelaTerminal {
                         jendela.remove_window();
                     }
                     Err(kesalahan) => {
-                        self.pesan_penutupan = Some(format!("Gagal menjadwalkan reset sesi: {kesalahan:#}"));
+                        self.pesan_penutupan = Some(PesanDialog::ResetGagal(format!("{kesalahan:#}")));
                         konteks.notify();
                     }
                 }
@@ -152,8 +150,8 @@ impl JendelaTerminal {
             .border_color(rgba(0xbca0ff55))
             .bg(rgba(0x191e30d8))
             .text_color(rgb(0xe7eaf4))
-            .child(div().text_lg().font_weight(gpui::FontWeight::BOLD).child("Tutup terminal?"))
-            .child(div().text_sm().text_color(rgb(0xaeb7cf)).child("Simpan sesi sebelum keluar?"))
+            .child(div().text_lg().font_weight(gpui::FontWeight::BOLD).child(self.pengaturan.bahasa().teks(Kunci::TutupTerminal)))
+            .child(div().text_sm().text_color(rgb(0xaeb7cf)).child(self.pengaturan.bahasa().teks(Kunci::SimpanSesi)))
             .child(
                 div()
                     .flex()
@@ -163,21 +161,21 @@ impl JendelaTerminal {
                     .gap_2()
                     .child(self.buat_tombol_penutupan(
                         "pilihan-batal",
-                        "Batal",
+                        self.pengaturan.bahasa().teks(Kunci::Batal),
                         PilihanPenutupan::Batal,
                         0x202536,
                         konteks,
                     ))
                     .child(self.buat_tombol_penutupan(
                         "pilihan-tanpa-simpan",
-                        "Jangan Simpan",
+                        self.pengaturan.bahasa().teks(Kunci::JanganSimpan),
                         PilihanPenutupan::JanganSimpan,
                         0x303649,
                         konteks,
                     ))
                     .child(self.buat_tombol_penutupan(
                         "pilihan-simpan",
-                        "Simpan",
+                        self.pengaturan.bahasa().teks(Kunci::Simpan),
                         PilihanPenutupan::Simpan,
                         0x493663,
                         konteks,
@@ -185,7 +183,7 @@ impl JendelaTerminal {
             );
         if let Some(pesan) = &self.pesan_penutupan {
             let warna = if self.penutupan_simpan_berjalan { 0xb9c4db } else { 0xf1adad };
-            dialog = dialog.child(div().text_xs().text_color(rgb(warna)).child(pesan.clone()));
+            dialog = dialog.child(div().text_xs().text_color(rgb(warna)).child(pesan.teks(self.pengaturan.bahasa())));
         }
         div()
             .id("dialog-penutupan-overlay")

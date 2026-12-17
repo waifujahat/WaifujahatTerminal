@@ -140,3 +140,53 @@ impl PemantauProsesShell {
         self.penerima.try_recv().ok()
     }
 }
+
+#[cfg(test)]
+mod pengujian {
+    use super::*;
+    use crate::terminal::kanal_sinyal_runtime;
+    use std::{future::Future, pin::Pin, sync::mpsc::Sender, task::{Context, Poll, Wake, Waker}};
+
+    #[test]
+    fn interval_monitor_mengikuti_aktivitas() {
+        assert_eq!(interval_pemantauan(true), Duration::from_millis(500));
+        assert_eq!(interval_pemantauan(false), Duration::from_secs(2));
+    }
+    #[test]
+    fn perubahan_mode_membangunkan_tanpa_notifikasi_berulang() {
+        let (_, penerima) = mpsc::channel();
+        let (pengirim_bangun, bangun) = mpsc::sync_channel(1);
+        let pemantau = PemantauProsesShell { penerima, aktif: Arc::new(AtomicBool::new(false)), pengirim_bangun };
+        pemantau.atur_aktif(false);
+        assert!(bangun.try_recv().is_err());
+        pemantau.atur_aktif(true);
+        assert_eq!(bangun.try_recv(), Ok(()));
+        for _ in 0..1024 { pemantau.atur_aktif(true); }
+        assert!(bangun.try_recv().is_err());
+        pemantau.atur_aktif(false);
+        pemantau.atur_aktif(true);
+        assert_eq!(bangun.try_recv(), Ok(()));
+        assert!(pemantau.aktif.load(Ordering::Acquire));
+        assert!(bangun.try_recv().is_err());
+        drop(pemantau);
+        assert_eq!(bangun.recv(), Err(mpsc::RecvError));
+    }
+    struct Pembangun(Sender<()>);
+    impl Wake for Pembangun {
+        fn wake(self: Arc<Self>) { let _ = self.0.send(()); }
+    }
+    #[test]
+    fn snapshot_membangunkan_consumer_setelah_enqueue() {
+        let (sinyal, mut penerima) = kanal_sinyal_runtime();
+        let pemantau = PemantauProsesShell::baru(sinyal).unwrap();
+        let (pengirim, bangun) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Pembangun(pengirim)));
+        let mut konteks = Context::from_waker(&waker);
+        let mut tunggu = penerima.tunggu();
+        if Pin::new(&mut tunggu).poll(&mut konteks).is_pending() {
+            bangun.recv_timeout(Duration::from_secs(5)).expect("Snapshot tidak membangunkan consumer");
+            assert_eq!(Pin::new(&mut tunggu).poll(&mut konteks), Poll::Ready(()));
+        }
+        assert!(pemantau.ambil().is_some(), "Snapshot harus tersedia setelah sinyal");
+    }
+}

@@ -2,7 +2,7 @@
  * Waifujahat Terminal
  * Author : waifujahat
  * Module : Interface / Icon rendering
- * Purpose: Provides consistent Lucide SVG icons for native GPUI controls
+ * Purpose: Provides consistent SVG icons for native GPUI controls
  */
 
 use gpui::{IntoElement, prelude::*, px, rgb, svg};
@@ -17,6 +17,7 @@ pub(super) enum Ikon {
     Sebelumnya,
     Berikutnya,
     Split,
+    Pengaturan,
 }
 
 impl Ikon {
@@ -30,6 +31,7 @@ impl Ikon {
             Self::Sebelumnya => "icons/lucide/chevron-left.svg",
             Self::Berikutnya => "icons/lucide/chevron-right.svg",
             Self::Split => "icons/lucide/panels-top-left.svg",
+            Self::Pengaturan => "icons/settings.svg",
         }
     }
 }

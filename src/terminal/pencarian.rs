@@ -168,3 +168,19 @@ impl PencarianTerminal {
         self.kesalahan = None;
     }
 }
+
+#[cfg(test)]
+mod pengujian_navigasi_terpadu {
+    use super::*;
+    #[test]
+    fn dapat_memilih_hasil_ram_menggunakan_indeks() {
+        let mut pencarian = PencarianTerminal::baru();
+        let baris = ["target 1".to_owned(), "target 2".to_owned()];
+        pencarian.cari(&baris, "target");
+        assert_eq!(pencarian.nomor_aktif(), Some(1));
+        assert_eq!(pencarian.pilih_indeks(1).map(|hasil| hasil.baris), Some(1));
+        assert_eq!(pencarian.nomor_aktif(), Some(2));
+        assert!(pencarian.pilih_indeks(2).is_none());
+        assert_eq!(pencarian.nomor_aktif(), Some(2));
+    }
+}

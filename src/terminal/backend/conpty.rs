@@ -1292,3 +1292,144 @@ impl Drop for WaifujahatPTY {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ffi_berbatas_sukses() {
+        let pekerja = thread::spawn(|| Ok::<_, io::Error>(7));
+        assert!(tunggu_ffi(&pekerja, Duration::from_secs(2)));
+        assert_eq!(pekerja.join().unwrap().unwrap(), 7);
+    }
+    #[test]
+    fn ffi_berbatas_error_dipertahankan() {
+        let pekerja = thread::spawn(|| io::Error::from_raw_os_error(ERROR_NOT_FOUND as i32));
+        assert!(tunggu_ffi(&pekerja, Duration::from_secs(2)));
+        assert_eq!(pekerja.join().unwrap().raw_os_error(), Some(ERROR_NOT_FOUND as i32));
+    }
+    #[test]
+    fn ffi_berbatas_stall_dan_join_setelah_dilepas() {
+        let (siap_tx, siap_rx) = mpsc::sync_channel(0);
+        let (lepas_tx, lepas_rx) = mpsc::channel();
+        let pekerja = thread::spawn(move || {
+            siap_tx.send(()).unwrap();
+            lepas_rx.recv().unwrap();
+        });
+        siap_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let selesai = tunggu_ffi(&pekerja, Duration::from_millis(25));
+        lepas_tx.send(()).unwrap();
+        pekerja.join().unwrap();
+        assert!(!selesai);
+    }
+    struct PembacaUjiBatal {
+        sudah: bool,
+        isi: io::Cursor<[u8; 2]>,
+    }
+    impl Read for PembacaUjiBatal {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if !self.sudah {
+                self.sudah = true;
+                return Err(io::Error::from_raw_os_error(ERROR_OPERATION_ABORTED as i32));
+            }
+            self.isi.read(buffer)
+        }
+    }
+    #[test]
+    fn pembaca_batal_terkonfirmasi_melanjutkan_read() {
+        let status = Arc::new(AtomicU8::new(BACA_BATAL_DIMINTA));
+        let mut pembaca = PembacaDapatDibatalkan {
+            dalam: PembacaUjiBatal { sudah: false, isi: io::Cursor::new(*b"OK") },
+            status: Arc::clone(&status),
+        };
+        let mut buffer = [0; 2];
+        pembaca.read_exact(&mut buffer).unwrap();
+        assert_eq!(&buffer, b"OK");
+        assert_eq!(status.load(Ordering::Acquire), BACA_BATAL_DITERIMA);
+    }
+    #[test]
+    fn pembaca_batal_tanpa_permintaan_ditolak() {
+        let status = Arc::new(AtomicU8::new(BACA_NORMAL));
+        let mut pembaca = PembacaDapatDibatalkan {
+            dalam: PembacaUjiBatal { sudah: false, isi: io::Cursor::new(*b"OK") },
+            status: Arc::clone(&status),
+        };
+        let kesalahan = pembaca.read(&mut [0; 2]).unwrap_err();
+        assert_eq!(kesalahan.raw_os_error(), Some(ERROR_OPERATION_ABORTED as i32));
+        assert_eq!(status.load(Ordering::Acquire), BACA_NORMAL);
+    }
+    #[test]
+    fn rekaman_terbatas_tetap_menguras() {
+        let rekaman = Arc::new(Mutex::new(RekamanKeluaran::default()));
+        let masukan = vec![b'x'; BATAS_REKAMAN + 17];
+        assert_eq!(baca_keluaran(masukan.as_slice(), Arc::clone(&rekaman), None).unwrap(), masukan.len() as u64);
+        let data = rekaman.lock().unwrap();
+        assert_eq!(data.byte.len(), BATAS_REKAMAN);
+        assert!(data.terpotong);
+    }
+    #[test]
+    fn pembaca_mencatat_byte_dan_eof() {
+        let rekaman = Arc::new(Mutex::new(RekamanKeluaran::default()));
+        let pencatat =
+            Arc::new(Mutex::new(RekamanPeristiwa { antrean: AntreanPeristiwa::baru(1, 8, 16).unwrap(), gagal: false }));
+        assert_eq!(baca_keluaran(&b"abc"[..], rekaman, Some(&Pencatat::Rekam(Arc::clone(&pencatat)))).unwrap(), 3);
+        let mut data = pencatat.lock().unwrap();
+        assert_eq!(data.antrean.ambil().unwrap().jenis, JenisPeristiwa::Keluaran(b"abc".to_vec()));
+        assert_eq!(data.antrean.ambil().unwrap().jenis, JenisPeristiwa::AkhirKeluaran);
+        assert!(data.antrean.ambil().is_none());
+        assert!(!data.gagal);
+    }
+    #[test]
+    fn antrean_penuh_tetap_menguras_dan_gagal_eksplisit() {
+        let rekaman = Arc::new(Mutex::new(RekamanKeluaran::default()));
+        let pencatat = Arc::new(Mutex::new(RekamanPeristiwa {
+            antrean: AntreanPeristiwa::baru(1, 1, 4096).unwrap(),
+            gagal: false,
+        }));
+        let input = vec![b'x'; 8192];
+        assert!(
+            baca_keluaran(input.as_slice(), Arc::clone(&rekaman), Some(&Pencatat::Rekam(Arc::clone(&pencatat))))
+                .is_err()
+        );
+        assert_eq!(rekaman.lock().unwrap().byte, input);
+        assert!(pencatat.lock().unwrap().gagal);
+    }
+    #[test]
+    fn pembaca_hidup_menerbitkan_byte_dan_eof() {
+        let antrean = Arc::new(AntreanHidup::baru(55, 2, 4096).unwrap());
+        let pencatat = Pencatat::Hidup(Arc::clone(&antrean));
+        let rekaman = Arc::new(Mutex::new(RekamanKeluaran::default()));
+        assert_eq!(baca_keluaran(&b"abc"[..], rekaman, Some(&pencatat)).unwrap(), 3);
+        let data = antrean.terima(Duration::ZERO).unwrap().unwrap();
+        assert_eq!(data.rentang_byte, Some(0..3));
+        assert_eq!(data.jenis, JenisPeristiwa::Keluaran(b"abc".to_vec()));
+        assert_eq!(antrean.terima(Duration::ZERO).unwrap().unwrap().jenis, JenisPeristiwa::AkhirKeluaran);
+    }
+    #[test]
+    fn pembaca_hidup_batal_tetap_menguras_dan_gagal() {
+        let antrean = Arc::new(AntreanHidup::baru(55, 1, 4096).unwrap());
+        antrean.batal().unwrap();
+        let pencatat = Pencatat::Hidup(antrean);
+        let rekaman = Arc::new(Mutex::new(RekamanKeluaran::default()));
+        let input = vec![b'x'; 8192];
+        assert!(baca_keluaran(input.as_slice(), Arc::clone(&rekaman), Some(&pencatat)).is_err());
+        assert_eq!(rekaman.lock().unwrap().byte, input);
+    }
+    #[test]
+    fn batas_ukuran_valid() {
+        assert!(UkuranTerminal::baru(1, 1).is_ok());
+        assert!(UkuranTerminal::baru(512, 256).is_ok());
+    }
+    #[test]
+    fn ukuran_tidak_valid_ditolak() {
+        for (kolom, baris) in [(0, 1), (1, 0), (513, 256), (512, 257), (u16::MAX, 1)] {
+            assert!(UkuranTerminal::baru(kolom, baris).is_err());
+        }
+    }
+    #[test]
+    fn hresult_gagal_dipertahankan() {
+        let kesalahan = periksa_hresult("resize", 0x8007_0057_u32 as i32).unwrap_err();
+        assert!(kesalahan.to_string().contains("0x80070057"));
+        assert!(periksa_hresult("resize", 0).is_ok());
+    }
+}

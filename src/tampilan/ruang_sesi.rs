@@ -370,3 +370,131 @@ impl RuangSesi {
         self.keadaan.direktori_terakhir().or(self.direktori_awal.as_deref())
     }
 }
+
+#[cfg(test)]
+mod pengujian_pembatalan_viewport_navigasi {
+    use super::*;
+    fn buat_keadaan() -> KeadaanSesi {
+        let mut keadaan = KeadaanSesi::baru(60, 3);
+        for _ in 0..3 {
+            keadaan.terima(b"PS C:> echo test");
+            let waktu = Instant::now();
+            assert!(keadaan.siklus.mulai(0, waktu));
+            let nomor = keadaan.siklus.jumlah_eksekusi();
+            assert!(keadaan.motor.tandai_baris_eksekusi(nomor));
+            keadaan.terima(b"\r\noutput\r\n");
+            assert!(keadaan.siklus.selesai_dengan_kode(waktu, Some(0),));
+        }
+        for _ in 0..3 {
+            assert!(keadaan.navigasi_perintah_terpadu(true));
+        }
+        assert_eq!(keadaan.nomor_navigasi_aktif(), Some(1));
+        assert!(keadaan.motor.offset_riwayat() > 0);
+        keadaan
+    }
+    #[test]
+    fn pembatalan_tanpa_kembali_ke_bawah_menghapus_target() {
+        let mut keadaan = buat_keadaan();
+        batalkan_navigasi_viewport(&mut keadaan, false);
+        assert_eq!(keadaan.nomor_navigasi_aktif(), None);
+        assert_eq!(keadaan.posisi_navigasi_aktif(), None);
+    }
+    #[test]
+    fn pembatalan_manual_mempertahankan_offset_ram() {
+        let mut keadaan = buat_keadaan();
+        let offset = keadaan.motor.offset_riwayat();
+        batalkan_navigasi_viewport(&mut keadaan, false);
+        assert_eq!(keadaan.motor.offset_riwayat(), offset);
+    }
+    #[test]
+    fn pembatalan_manual_mempertahankan_offset_arsip() {
+        let mut keadaan = buat_keadaan();
+        let offset = keadaan.viewport_arsip.offset();
+        batalkan_navigasi_viewport(&mut keadaan, false);
+        assert_eq!(keadaan.viewport_arsip.offset(), offset);
+    }
+    #[test]
+    fn kembali_ke_bawah_menghapus_target_navigasi() {
+        let mut keadaan = buat_keadaan();
+        batalkan_navigasi_viewport(&mut keadaan, true);
+        assert_eq!(keadaan.nomor_navigasi_aktif(), None);
+    }
+    #[test]
+    fn kembali_ke_bawah_menyelaraskan_kedua_viewport() {
+        let mut keadaan = buat_keadaan();
+        batalkan_navigasi_viewport(&mut keadaan, true);
+        assert_eq!(keadaan.motor.offset_riwayat(), 0);
+        assert_eq!(keadaan.viewport_arsip.offset(), 0);
+    }
+    #[test]
+    fn pembatalan_manual_mempertahankan_posisi_disk() {
+        let mut keadaan = buat_keadaan();
+        let jumlah_ram = keadaan.motor.jumlah_baris_riwayat();
+        keadaan.sinkronkan_jumlah_baris_arsip(100).unwrap();
+        keadaan.viewport_arsip.geser(100, 100, jumlah_ram);
+        let offset = keadaan.viewport_arsip.offset();
+        assert!(offset > jumlah_ram);
+        batalkan_navigasi_viewport(&mut keadaan, false);
+        assert_eq!(keadaan.nomor_navigasi_aktif(), None);
+        assert_eq!(keadaan.viewport_arsip.offset(), offset);
+    }
+    #[test]
+    fn kembali_ke_bawah_tidak_menghapus_metadata_arsip() {
+        let mut keadaan = buat_keadaan();
+        keadaan.sinkronkan_jumlah_baris_arsip(100).unwrap();
+        let jumlah_ram = keadaan.motor.jumlah_baris_riwayat();
+        keadaan.viewport_arsip.geser(100, 100, jumlah_ram);
+        batalkan_navigasi_viewport(&mut keadaan, true);
+        assert_eq!(keadaan.viewport_arsip.offset(), 0);
+        assert_eq!(keadaan.motor.offset_riwayat(), 0);
+        assert_eq!(keadaan.statistik_arsip.jumlah_baris_tersedia(), Some(100));
+    }
+    #[test]
+    fn pembatalan_tidak_mengubah_isi_grid_dan_kursor() {
+        let mut keadaan = buat_keadaan();
+        let teks = keadaan.motor.semua_baris();
+        let kursor = keadaan.motor.posisi_kursor();
+        let generasi = keadaan.motor.generasi_riwayat();
+        let versi = keadaan.motor.versi_pemetaan_blok();
+        batalkan_navigasi_viewport(&mut keadaan, true);
+        assert_eq!(keadaan.motor.semua_baris(), teks);
+        assert_eq!(keadaan.motor.posisi_kursor(), kursor);
+        assert_eq!(keadaan.motor.generasi_riwayat(), generasi);
+        assert_eq!(keadaan.motor.versi_pemetaan_blok(), versi);
+    }
+    #[test]
+    fn pembatalan_tidak_menghapus_indeks_perintah() {
+        let mut keadaan = buat_keadaan();
+        let indeks = keadaan.tujuan_navigasi_perintah();
+        batalkan_navigasi_viewport(&mut keadaan, true);
+        assert_eq!(keadaan.tujuan_navigasi_perintah(), indeks);
+    }
+    #[test]
+    fn navigasi_baru_dapat_dimulai_setelah_pembatalan() {
+        let mut keadaan = buat_keadaan();
+        batalkan_navigasi_viewport(&mut keadaan, true);
+        assert!(keadaan.navigasi_perintah_terpadu(true));
+        assert_eq!(keadaan.nomor_navigasi_aktif(), Some(3));
+    }
+    #[test]
+    fn pembatalan_berulang_tetap_aman() {
+        let mut keadaan = buat_keadaan();
+        for _ in 0..10 {
+            batalkan_navigasi_viewport(&mut keadaan, true);
+        }
+        assert_eq!(keadaan.nomor_navigasi_aktif(), None);
+        assert_eq!(keadaan.motor.offset_riwayat(), 0);
+        assert_eq!(keadaan.viewport_arsip.offset(), 0);
+    }
+    #[test]
+    fn pembatalan_terisolasi_antar_sesi() {
+        let mut pertama = buat_keadaan();
+        let kedua = buat_keadaan();
+        let target = kedua.nomor_navigasi_aktif();
+        let offset = kedua.motor.offset_riwayat();
+        batalkan_navigasi_viewport(&mut pertama, true);
+        assert_eq!(pertama.nomor_navigasi_aktif(), None);
+        assert_eq!(kedua.nomor_navigasi_aktif(), target);
+        assert_eq!(kedua.motor.offset_riwayat(), offset);
+    }
+}

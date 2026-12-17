@@ -89,3 +89,56 @@ impl RuangSesi {
         }
     }
 }
+
+#[cfg(test)]
+mod pengujian_pembatalan_input_win32 {
+    use super::*;
+    #[test]
+    fn penekanan_karakter_membatalkan_navigasi() {
+        for kode in 0x41..=0x5A {
+            assert!(input_win32_membatalkan_navigasi(true, kode));
+        }
+    }
+    #[test]
+    fn tombol_edit_dan_navigasi_shell_membatalkan_target() {
+        for kode in [0x08, 0x09, 0x0D, 0x1B, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2E] {
+            assert!(input_win32_membatalkan_navigasi(true, kode));
+        }
+    }
+    #[test]
+    fn modifier_umum_tidak_membatalkan_target() {
+        for kode in [0x10, 0x11, 0x12] {
+            assert!(!input_win32_membatalkan_navigasi(true, kode));
+        }
+    }
+    #[test]
+    fn modifier_kiri_dan_kanan_tidak_membatalkan_target() {
+        for kode in 0xA0..=0xA5 {
+            assert!(!input_win32_membatalkan_navigasi(true, kode));
+        }
+    }
+    #[test]
+    fn tombol_platform_tidak_membatalkan_target() {
+        for kode in [0x5B, 0x5C] {
+            assert!(!input_win32_membatalkan_navigasi(true, kode));
+        }
+    }
+    #[test]
+    fn pelepasan_tombol_tidak_membatalkan_target() {
+        for kode in 0..=255 {
+            assert!(!input_win32_membatalkan_navigasi(false, kode));
+        }
+    }
+    #[test]
+    fn pengulangan_penekanan_karakter_tetap_membatalkan_target() {
+        for _ in 0..10 {
+            assert!(input_win32_membatalkan_navigasi(true, 0x41));
+        }
+    }
+    #[test]
+    fn pengulangan_modifier_tetap_mempertahankan_target() {
+        for _ in 0..10 {
+            assert!(!input_win32_membatalkan_navigasi(true, 0x11));
+        }
+    }
+}

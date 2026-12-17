@@ -18,6 +18,7 @@ mod keyboard_win32;
 mod manajemen_sesi;
 mod menu_profil;
 mod menu_split;
+mod menu_pengaturan;
 mod pemantauan;
 mod pencarian_terminal;
 mod pengukuran;
@@ -171,6 +172,11 @@ pub(crate) struct JendelaTerminal {
     batas_runtime: Instant,
     menu_split: Option<gpui::Pixels>,
     menu_profil: Option<menu_profil::MenuProfil>,
+    menu_pengaturan: bool,
+    menu_bahasa: bool,
+    wallpaper_memuat: bool,
+    wallpaper_pesan: Option<waifujahat_terminal::lokalisasi::Kunci>,
+    editor_warna_tema: menu_pengaturan::EditorWarnaTema,
     tarikan_panel: Option<TarikanPanel>,
     #[cfg(windows)]
     pengamat_keyboard_win32: Option<PengamatKeyboardWin32>,
@@ -180,7 +186,7 @@ pub(crate) struct JendelaTerminal {
     penutupan_tab: Option<(IdTab, Instant)>,
     edit_nama_tab: Option<EditNamaTab>,
     dialog_penutupan: bool,
-    pesan_penutupan: Option<String>,
+    pesan_penutupan: Option<waifujahat_terminal::lokalisasi::PesanDialog>,
     penutupan_simpan_berjalan: bool,
     awal_penutupan_simpan: Option<Instant>,
     kesalahan_penyelesaian_arsip: Option<String>,
@@ -310,6 +316,7 @@ impl JendelaTerminal {
             terminal_saat_tutup
                 .update(aplikasi, |terminal, konteks| {
                     terminal.batalkan_semua_tombol();
+                    terminal.menu_pengaturan = false;
                     terminal.dialog_penutupan = true;
                     if !terminal.penutupan_simpan_berjalan {
                         terminal.pesan_penutupan = None;
@@ -342,6 +349,11 @@ impl JendelaTerminal {
             batas_runtime,
             menu_split: None,
             menu_profil: None,
+            menu_pengaturan: false,
+            menu_bahasa: false,
+            wallpaper_memuat: false,
+            wallpaper_pesan: None,
+            editor_warna_tema: menu_pengaturan::EditorWarnaTema::default(),
             tarikan_panel: None,
             #[cfg(windows)]
             pengamat_keyboard_win32,
@@ -515,10 +527,16 @@ impl JendelaTerminal {
             konteks.stop_propagation();
             return;
         }
+        if self.menu_pengaturan {
+            self.tangani_tombol_pengaturan(kejadian, jendela, konteks);
+            konteks.stop_propagation();
+            return;
+        }
         if self.menu_split.is_some() || self.menu_profil.is_some() {
             if kejadian.keystroke.key.eq_ignore_ascii_case("escape") {
                 self.menu_split = None;
                 self.menu_profil = None;
+                self.menu_pengaturan = false;
                 konteks.notify();
             }
             konteks.stop_propagation();
@@ -596,7 +614,7 @@ impl JendelaTerminal {
         if self.tarikan_panel.is_some() {
             return;
         }
-        self.ruang_mut().mouse_digerakkan(kejadian, jendela, konteks);
+        if !self.menu_pengaturan { self.ruang_mut().mouse_digerakkan(kejadian, jendela, konteks); }
     }
     pub(super) fn tangani_lepas_mouse_tui(
         &mut self,
@@ -611,5 +629,263 @@ impl JendelaTerminal {
             return;
         }
         self.ruang_mut().tangani_lepas_mouse_tui(kejadian, jendela, konteks);
+    }
+}
+
+#[cfg(test)]
+mod pengujian_shortcut_navigasi_perintah {
+    use super::*;
+    #[test]
+    fn ctrl_shift_up_memilih_previous() {
+        assert_eq!(arah_shortcut_navigasi_perintah("up", true, true, false, false, false,), Some(true));
+    }
+    #[test]
+    fn ctrl_shift_down_memilih_next() {
+        assert_eq!(arah_shortcut_navigasi_perintah("down", true, true, false, false, false,), Some(false));
+    }
+    #[test]
+    fn tombol_panah_biasa_bukan_shortcut_navigasi() {
+        for nama in ["up", "down"] {
+            assert_eq!(arah_shortcut_navigasi_perintah(nama, false, false, false, false, false,), None);
+        }
+    }
+    #[test]
+    fn ctrl_tanpa_shift_tidak_diambil_alih() {
+        assert_eq!(arah_shortcut_navigasi_perintah("up", true, false, false, false, false,), None);
+    }
+    #[test]
+    fn shift_tanpa_ctrl_tidak_diambil_alih() {
+        assert_eq!(arah_shortcut_navigasi_perintah("down", false, true, false, false, false,), None);
+    }
+    #[test]
+    fn kombinasi_alt_tidak_diambil_alih() {
+        assert_eq!(arah_shortcut_navigasi_perintah("up", true, true, true, false, false,), None);
+    }
+    #[test]
+    fn kombinasi_platform_tidak_diambil_alih() {
+        assert_eq!(arah_shortcut_navigasi_perintah("down", true, true, false, true, false,), None);
+    }
+    #[test]
+    fn tombol_lain_tidak_dianggap_navigasi() {
+        for nama in ["left", "right", "enter", "escape", "f8", "f"] {
+            assert_eq!(arah_shortcut_navigasi_perintah(nama, true, true, false, false, false,), None);
+        }
+    }
+    #[test]
+    fn repeat_tidak_memulai_navigasi_baru() {
+        for nama in ["up", "down"] {
+            assert_eq!(arah_shortcut_navigasi_perintah(nama, true, true, false, false, true,), None);
+        }
+    }
+    #[test]
+    fn kepemilikan_shortcut_tidak_memiliki_tujuan_pty() {
+        let mut kepemilikan = KepemilikanTombol::<u64>::baru();
+        kepemilikan.tandai_dibatalkan("up");
+        assert_eq!(kepemilikan.ambil("up"), Some(StatusKepemilikanTombol::Dibatalkan));
+    }
+    #[test]
+    fn pelepasan_shortcut_menghapus_kepemilikan() {
+        let mut kepemilikan = KepemilikanTombol::<u64>::baru();
+        kepemilikan.tandai_dibatalkan("down");
+        assert_eq!(kepemilikan.lepas("down"), Some(StatusKepemilikanTombol::Dibatalkan));
+        assert_eq!(kepemilikan.ambil("down"), None);
+    }
+    #[test]
+    fn shortcut_berbeda_memiliki_kepemilikan_terpisah() {
+        let mut kepemilikan = KepemilikanTombol::<u64>::baru();
+        kepemilikan.tandai_dibatalkan("up");
+        kepemilikan.tandai_dibatalkan("down");
+        kepemilikan.lepas("up");
+        assert_eq!(kepemilikan.ambil("up"), None);
+        assert_eq!(kepemilikan.ambil("down"), Some(StatusKepemilikanTombol::Dibatalkan));
+    }
+    #[test]
+    fn perpindahan_sesi_tidak_mengubah_shortcut_menjadi_input_pty() {
+        let mut kepemilikan = KepemilikanTombol::<u64>::baru();
+        kepemilikan.tandai_dibatalkan("up");
+        kepemilikan.catat("a", 1);
+        kepemilikan.batalkan_pemilik(1);
+        assert_eq!(kepemilikan.ambil("up"), Some(StatusKepemilikanTombol::Dibatalkan));
+        assert_eq!(kepemilikan.ambil("a"), Some(StatusKepemilikanTombol::Dibatalkan));
+    }
+    #[test]
+    fn penekanan_baru_dapat_memiliki_tujuan_pty() {
+        let mut kepemilikan = KepemilikanTombol::<u64>::baru();
+        kepemilikan.tandai_dibatalkan("up");
+        kepemilikan.lepas("up");
+        kepemilikan.catat("up", 2);
+        assert_eq!(kepemilikan.ambil("up"), Some(StatusKepemilikanTombol::Dimiliki(2)));
+    }
+}
+
+#[cfg(test)]
+mod pengujian_kepemilikan_kitty_native {
+    use super::*;
+    use std::num::NonZeroU16;
+    fn rekaman(diperluas: bool) -> RekamanTombolWin32 {
+        RekamanTombolWin32 {
+            kode_virtual: 0x26, kode_pindai: 0x48, unicode: 0, ditekan: true,
+            status_kontrol: if diperluas { 0x100 } else { 0 }, jumlah_pengulangan: NonZeroU16::MIN,
+        }
+    }
+    #[test]
+    fn panah_dan_keypad_memiliki_identitas_berbeda() {
+        assert_eq!(identitas_tombol_kitty("up", Some(rekaman(true))), "kitty:win32:38:72:256");
+        assert_eq!(identitas_tombol_kitty("up", Some(rekaman(false))), "kitty:win32:38:72:0");
+    }
+    #[test]
+    fn dua_tombol_fisik_memiliki_sesi_terpisah() {
+        let mut p = KepemilikanTombol::baru();
+        p.catat("kitty:win32:38:72:256", 1);
+        p.catat("kitty:win32:38:72:0", 2);
+        for (diperluas, id) in [(true, 1), (false, 2)] {
+            let rute = pilih_identitas_kepemilikan(&p, "up", Some(0x26), Some(rekaman(diperluas)), false).unwrap();
+            assert_eq!(p.ambil(&rute), Some(StatusKepemilikanTombol::Dimiliki(id)));
+            assert_eq!(p.lepas(&rute), Some(StatusKepemilikanTombol::Dimiliki(id)));
+        }
+    }
+    #[test]
+    fn tanpa_metadata_tidak_menebak_pemilik_kitty() {
+        let mut p = KepemilikanTombol::baru();
+        p.catat("kitty:win32:38:72:256", 1);
+        p.catat("up", 2);
+        assert_eq!(pilih_identitas_kepemilikan(&p, "up", Some(0x26), None, false), None);
+        p.catat("kitty:win32:38:72:0", 3);
+        assert_eq!(pilih_identitas_kepemilikan(&p, "up", Some(0x26), None, false), None);
+    }
+    #[test]
+    fn repeat_fisik_lain_tidak_mengambil_pemilik_kitty() {
+        let mut p = KepemilikanTombol::baru();
+        p.catat("kitty:win32:38:72:256", 1);
+        p.catat("up", 2);
+        assert_eq!(pilih_identitas_kepemilikan(&p, "up", Some(0x26), Some(rekaman(false)), false), None);
+        assert_eq!(pilih_identitas_kepemilikan(&p, "up", Some(0x26), Some(rekaman(false)), true).as_deref(),
+            Some("win32:38:72:0"));
+    }
+    #[test]
+    fn win32_dan_fallback_tetap_terpisah() {
+        let mut p = KepemilikanTombol::baru();
+        p.catat("win32:38:72:256", 1);
+        assert_eq!(pilih_identitas_kepemilikan(&p, "up", Some(0x26), None, false).as_deref(),
+            Some("win32:38:72:256"));
+        assert_eq!(pilih_identitas_kepemilikan(&p, "a", None, None, true).as_deref(), Some("a"));
+    }
+    #[test]
+    fn shortcut_fisik_dibatalkan_tanpa_mengambil_pemilik_lain() {
+        let mut p = KepemilikanTombol::baru();
+        p.catat("kitty:win32:38:72:256", 1);
+        p.tandai_dibatalkan("win32:38:72:0");
+        let rute = pilih_identitas_kepemilikan(&p, "up", Some(0x26), Some(rekaman(false)), false).unwrap();
+        assert_eq!(p.lepas(&rute), Some(StatusKepemilikanTombol::Dibatalkan));
+        assert_eq!(p.ambil("kitty:win32:38:72:256"), Some(StatusKepemilikanTombol::Dimiliki(1)));
+    }
+    #[test]
+    fn penekanan_keypad_baru_saat_virtual_key_sudah_ditahan() {
+        let mut p = KepemilikanTombol::baru();
+        p.catat("kitty:win32:38:72:256", 1);
+        assert!(!ulangi_kitty_native(&p, Some(rekaman(false)), true, true));
+        assert!(ulangi_kitty_native(&p, Some(rekaman(false)), true, false));
+        p.catat("kitty:win32:38:72:0", 2);
+        assert!(ulangi_kitty_native(&p, Some(rekaman(false)), true, true));
+    }
+    #[test]
+    fn repeat_native_dan_status_batal_tetap_terpisah() {
+        let mut p = KepemilikanTombol::baru();
+        assert!(ulangi_kitty_native(&p, Some(rekaman(false)), true, true));
+        p.catat("kitty:win32:38:72:256", 1);
+        assert!(ulangi_kitty_native(&p, Some(rekaman(true)), false, true));
+        p.tandai_dibatalkan("kitty:win32:38:72:256");
+        assert!(!ulangi_kitty_native(&p, Some(rekaman(true)), false, true));
+        assert!(ulangi_kitty_native(&p, Some(rekaman(false)), true, true));
+        assert!(ulangi_kitty_native(&p, None, true, true));
+    }
+    #[test]
+    fn kode_keypad_dan_sandi_kitty_flags_tiga() {
+        use waifujahat_terminal::terminal::{JenisAksiTombol, PengubahTombol, sandi_kitty_unicode};
+        assert_eq!(rekaman(true).kode_keypad_navigasi_kitty(), None);
+        for (vk, expected) in [(0x25, 57417), (0x27, 57418), (0x26, 57419), (0x28, 57420),
+            (0x21, 57421), (0x22, 57422), (0x24, 57423), (0x23, 57424), (0x2D, 57425), (0x2E, 57426)]
+        {
+            let tombol = RekamanTombolWin32 { kode_virtual: vk, ..rekaman(false) };
+            assert_eq!(tombol.kode_keypad_navigasi_kitty(), char::from_u32(expected));
+        }
+        let keypad = rekaman(false).kode_keypad_navigasi_kitty().unwrap();
+        for (aksi, expected) in [
+            (JenisAksiTombol::Tekan, "\x1b[57419u"),
+            (JenisAksiTombol::Ulang, "\x1b[57419;1:2u"),
+            (JenisAksiTombol::Lepas, "\x1b[57419;1:3u"),
+        ] {
+            assert_eq!(sandi_kitty_unicode(keypad, PengubahTombol::default(), aksi, true).as_deref(), Some(expected.as_bytes()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod pengujian_runtime_consumer {
+    use super::*;
+    use std::{future::{pending, ready}, task::{Context as KonteksFuture, Waker}};
+
+    #[test]
+    fn jadwal_aktif_mempertahankan_interval() {
+        let awal = Instant::now();
+        assert_eq!(batas_pantau(awal, true, Some(awal)), awal + INTERVAL_AKTIF);
+    }
+    #[test]
+    fn jadwal_idle_memperpanjang_fallback() {
+        let awal = Instant::now();
+        assert_eq!(batas_pantau(awal, false, None), awal + INTERVAL_IDLE);
+        assert_eq!(batas_pantau(awal, false, Some(awal + Duration::from_secs(1))), awal + INTERVAL_IDLE);
+    }
+    #[test]
+    fn jadwal_idle_memilih_deadline_terdekat() {
+        let awal = Instant::now();
+        let deadline = awal + Duration::from_millis(80);
+        assert_eq!(batas_pantau(awal, false, Some(deadline)), deadline);
+        assert_eq!(batas_pantau(awal, false, Some(awal)), awal);
+    }
+    #[test]
+    fn perubahan_aktif_memajukan_batas_tanpa_mereset_tick() {
+        let awal = Instant::now();
+        let idle = batas_pantau(awal, false, None);
+        let aktif = batas_pantau(awal, true, None);
+        assert!(aktif < idle);
+        assert_eq!(batas_pantau(awal, true, None), aktif);
+    }
+    #[test]
+    fn sinyal_mendahului_timer() {
+        let (pengirim, mut penerima) = kanal_sinyal_runtime();
+        let mut timer = pin!(pending::<()>());
+        let mut konteks = KonteksFuture::from_waker(Waker::noop());
+        let mut tunggu = pin!(tunggu_runtime(&mut penerima, timer.as_mut()));
+        assert_eq!(tunggu.as_mut().poll(&mut konteks), Poll::Pending);
+        pengirim.beri_sinyal();
+        assert_eq!(tunggu.as_mut().poll(&mut konteks), Poll::Ready(false));
+    }
+    #[test]
+    fn timer_prioritas_tanpa_membuang_sinyal() {
+        let (pengirim, mut penerima) = kanal_sinyal_runtime();
+        pengirim.beri_sinyal();
+        let mut konteks = KonteksFuture::from_waker(Waker::noop());
+        {
+            let mut timer = pin!(ready(()));
+            let mut tunggu = pin!(tunggu_runtime(&mut penerima, timer.as_mut()));
+            assert_eq!(tunggu.as_mut().poll(&mut konteks), Poll::Ready(true));
+        }
+        let mut timer = pin!(pending::<()>());
+        let mut tunggu = pin!(tunggu_runtime(&mut penerima, timer.as_mut()));
+        assert_eq!(tunggu.as_mut().poll(&mut konteks), Poll::Ready(false));
+    }
+    #[test]
+    fn pembatalan_tunggu_mempertahankan_notifikasi() {
+        let (pengirim, mut penerima) = kanal_sinyal_runtime();
+        let mut timer = pin!(pending::<()>());
+        let mut konteks = KonteksFuture::from_waker(Waker::noop());
+        {
+            let mut tunggu = pin!(tunggu_runtime(&mut penerima, timer.as_mut()));
+            assert_eq!(tunggu.as_mut().poll(&mut konteks), Poll::Pending);
+            pengirim.beri_sinyal();
+        }
+        let mut tunggu = pin!(tunggu_runtime(&mut penerima, timer.as_mut()));
+        assert_eq!(tunggu.as_mut().poll(&mut konteks), Poll::Ready(false));
     }
 }

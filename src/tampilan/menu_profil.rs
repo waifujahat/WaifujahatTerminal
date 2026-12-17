@@ -5,6 +5,7 @@
  * Purpose : Provides local shell and SSH connection selection
  */
 
+use waifujahat_terminal::lokalisasi::Kunci;
 use gpui::{Context, CursorStyle, MouseButton, Pixels, Window, div, prelude::*, px, rgb};
 use waifujahat_terminal::{
     konfigurasi::PenyimpananSsh,
@@ -55,6 +56,10 @@ impl JendelaTerminal {
         jendela: &Window,
         konteks: &mut Context<Self>,
     ) -> impl IntoElement {
+        let tema = crate::tema::PaletTema::dari_konteks(konteks);
+        let warna_border_kaca = tema.warna(WARNA_BORDER_KACA);
+        let warna_teks_sekunder = tema.warna(WARNA_TEKS_SEKUNDER);
+        let warna_kaca_menu = tema.kaca(WARNA_KACA_MENU);
         let ukuran = jendela.viewport_size();
         let lebar_jendela = f32::from(ukuran.width);
         let tinggi_jendela = f32::from(ukuran.height);
@@ -75,9 +80,9 @@ impl JendelaTerminal {
             .overflow_y_scroll()
             .p_1()
             .gap_1()
-            .bg(gpui::rgba(WARNA_KACA_MENU))
+            .bg(gpui::rgba(warna_kaca_menu))
             .border_1()
-            .border_color(rgb(WARNA_BORDER_KACA))
+            .border_color(rgb(warna_border_kaca))
             .rounded_md()
             .on_mouse_down(
                 MouseButton::Left,
@@ -85,19 +90,19 @@ impl JendelaTerminal {
                     konteks.stop_propagation();
                 }),
             )
-            .child(Self::judul_menu("LOCAL SHELLS"));
+            .child(Self::judul_menu(self.pengaturan.bahasa().teks(Kunci::ShellLokal), warna_teks_sekunder));
         for profil in menu.lokal.iter().copied() {
             daftar = daftar.child(self.buat_pilihan_profil(JenisSesiTerminal::Lokal(profil), true, konteks));
         }
         daftar = daftar
-            .child(div().h(px(1.0)).flex_shrink_0().bg(rgb(WARNA_BORDER_KACA)))
-            .child(Self::judul_menu("SSH CONNECTIONS"));
+            .child(div().h(px(1.0)).flex_shrink_0().bg(rgb(warna_border_kaca)))
+            .child(Self::judul_menu(self.pengaturan.bahasa().teks(Kunci::KoneksiSsh), warna_teks_sekunder));
         if let Some(kesalahan) = &menu.kesalahan {
             daftar = daftar
-                .child(div().px_2().py_1().text_xs().text_color(rgb(WARNA_TEKS_SEKUNDER)).child(kesalahan.clone()));
+                .child(div().px_2().py_1().text_xs().text_color(rgb(warna_teks_sekunder)).child(kesalahan.clone()));
         } else if menu.ssh.is_empty() {
             daftar = daftar.child(
-                div().px_2().py_1().text_xs().text_color(rgb(WARNA_TEKS_SEKUNDER)).child("No saved SSH connections"),
+                div().px_2().py_1().text_xs().text_color(rgb(warna_teks_sekunder)).child(self.pengaturan.bahasa().teks(Kunci::SshKosong)),
             );
         }
         for profil in &menu.ssh {
@@ -128,8 +133,8 @@ impl JendelaTerminal {
             )
             .child(daftar)
     }
-    fn judul_menu(nama: &'static str) -> impl IntoElement {
-        div().px_2().py_1().flex_shrink_0().text_xs().text_color(rgb(WARNA_TEKS_SEKUNDER)).child(nama)
+    fn judul_menu(nama: &'static str, warna: u32) -> impl IntoElement {
+        div().px_2().py_1().flex_shrink_0().text_xs().text_color(rgb(warna)).child(nama)
     }
     fn buat_pilihan_profil(
         &self,
@@ -137,17 +142,21 @@ impl JendelaTerminal {
         tersedia: bool,
         konteks: &mut Context<Self>,
     ) -> impl IntoElement {
+        let tema = crate::tema::PaletTema::dari_konteks(konteks);
+        let warna_aksen = tema.warna(WARNA_AKSEN);
+        let warna_hover_menu = tema.warna(WARNA_HOVER_MENU);
+        let warna_teks_sekunder = tema.warna(WARNA_TEKS_SEKUNDER);
         let nama = jenis.nama().to_owned();
         let (id, keterangan) = match &jenis {
             JenisSesiTerminal::Lokal(profil) => {
-                (format!("pilihan-shell-{}", profil.nama()), "Local terminal".to_owned())
+                (format!("pilihan-shell-{}", profil.nama()), self.pengaturan.bahasa().teks(Kunci::TerminalLokal).to_owned())
             }
             JenisSesiTerminal::Ssh(profil) => (
                 format!("pilihan-ssh-{}", profil.id),
                 if tersedia {
                     format!("{}@{}:{}", profil.pengguna, profil.host, profil.port)
                 } else {
-                    "OpenSSH Client unavailable".to_owned()
+                    self.pengaturan.bahasa().teks(Kunci::KlienSshTidakAda).to_owned()
                 },
             ),
         };
@@ -162,12 +171,12 @@ impl JendelaTerminal {
             .justify_center()
             .overflow_hidden()
             .rounded_sm()
-            .text_color(rgb(if tersedia { WARNA_TEKS } else { WARNA_TEKS_SEKUNDER }))
+            .text_color(rgb(if tersedia { WARNA_TEKS } else { warna_teks_sekunder }))
             .child(div().whitespace_nowrap().child(nama))
-            .child(div().text_xs().whitespace_nowrap().text_color(rgb(WARNA_AKSEN)).child(keterangan));
+            .child(div().text_xs().whitespace_nowrap().text_color(rgb(warna_aksen)).child(keterangan));
         if tersedia {
             pilihan =
-                pilihan.cursor(CursorStyle::PointingHand).hover(|gaya| gaya.bg(rgb(WARNA_HOVER_MENU))).on_mouse_down(
+                pilihan.cursor(CursorStyle::PointingHand).hover(move |gaya| gaya.bg(rgb(warna_hover_menu))).on_mouse_down(
                     MouseButton::Left,
                     konteks.listener(move |terminal, _, jendela, konteks| {
                         terminal.menu_profil = None;

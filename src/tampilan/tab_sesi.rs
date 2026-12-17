@@ -5,6 +5,7 @@
  * Purpose: Renders interactive terminal session tabs
  */
 
+use waifujahat_terminal::lokalisasi::Kunci;
 use gpui::{AppContext, Context, CursorStyle, MouseButton, Window, div, prelude::*, px, rgb, rgba};
 use super::{JendelaTerminal, ikon::{Ikon, buat_ikon}};
 use crate::tema::komponen::{
@@ -27,10 +28,10 @@ fn rentang_tab(jumlah: usize, indeks_aktif: usize, kapasitas: usize) -> std::ops
 fn lebar_daftar_tab(lebar_jendela: f32, navigasi: bool) -> f32 {
     let bingkai = 2.0 * (MARGIN_KANVAS + KETEBALAN_BORDER_KACA + PADDING_TOOLBAR_HORIZONTAL);
     let aksi = 2.0 * LEBAR_TOMBOL_TOOLBAR + LEBAR_KONTROL_SPLIT + JARAK_GRUP_TOOLBAR;
-    let pencarian = LEBAR_TOMBOL_TOOLBAR;
+    let kontrol_kanan = 2.0 * LEBAR_TOMBOL_TOOLBAR;
     let kontrol_navigasi = if navigasi { 2.0 * LEBAR_TOMBOL_TOOLBAR + JARAK_TAB } else { 0.0 };
-    let sela_grup = if navigasi { 5.0 } else { 4.0 } * JARAK_GRUP_TOOLBAR;
-    (lebar_jendela - bingkai - aksi - pencarian - kontrol_navigasi - sela_grup).max(0.0)
+    let sela_grup = if navigasi { 6.0 } else { 5.0 } * JARAK_GRUP_TOOLBAR;
+    (lebar_jendela - bingkai - aksi - kontrol_kanan - kontrol_navigasi - sela_grup).max(0.0)
 }
 
 fn kapasitas_tab(lebar_daftar: f32) -> usize {
@@ -49,20 +50,26 @@ fn lebar_label_tab(lebar_daftar: f32, jumlah_terlihat: usize) -> f32 {
 struct TooltipPencarian;
 
 impl Render for TooltipPencarian {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, konteks: &mut Context<Self>) -> impl IntoElement {
+        let tema = crate::tema::PaletTema::dari_konteks(konteks);
+        let warna_tab_nonaktif = tema.warna(WARNA_TAB_NONAKTIF);
         div()
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(rgb(WARNA_TAB_NONAKTIF))
+            .bg(rgb(warna_tab_nonaktif))
             .text_color(rgb(WARNA_TEKS))
             .text_xs()
-            .child("Search (Ctrl+Shift+F)")
+            .child(konteks.try_global::<super::PengaturanAplikasi>().map(|global| global.0.bahasa()).unwrap_or_default().teks(Kunci::CariShortcut))
     }
 }
 
 impl JendelaTerminal {
     fn buat_tombol_cari(&self, konteks: &mut Context<Self>) -> impl IntoElement {
+        let tema = crate::tema::PaletTema::dari_konteks(konteks);
+        let warna_aksen = tema.warna(WARNA_AKSEN);
+        let warna_tab_aktif = tema.warna(WARNA_TAB_AKTIF);
+        let warna_tab_aktif_kaca = tema.kaca(WARNA_TAB_AKTIF_KACA);
         let aktif = self.ruang().pencarian.terbuka;
         div()
             .id("tombol-pencarian-terminal")
@@ -73,10 +80,10 @@ impl JendelaTerminal {
             .items_center()
             .justify_center()
             .rounded_md()
-            .bg(rgba(if aktif { WARNA_TAB_AKTIF_KACA } else { 0 }))
+            .bg(rgba(if aktif { warna_tab_aktif_kaca } else { 0 }))
             .cursor(CursorStyle::PointingHand)
-            .hover(|gaya| gaya.bg(rgb(WARNA_TAB_AKTIF)))
-            .child(buat_ikon(Ikon::Cari, UKURAN_IKON, WARNA_AKSEN))
+            .hover(move |gaya| gaya.bg(rgb(warna_tab_aktif)))
+            .child(buat_ikon(Ikon::Cari, UKURAN_IKON, warna_aksen))
             .tooltip(|_, aplikasi| aplikasi.new(|_| TooltipPencarian).into())
             .on_mouse_down(
                 MouseButton::Left,
@@ -94,8 +101,12 @@ impl JendelaTerminal {
         tujuan: Option<waifujahat_terminal::terminal::IdTab>,
         konteks: &mut Context<Self>,
     ) -> impl IntoElement {
+        let tema = crate::tema::PaletTema::dari_konteks(konteks);
+        let warna_aksen = tema.warna(WARNA_AKSEN);
+        let warna_tab_aktif = tema.warna(WARNA_TAB_AKTIF);
+        let warna_border_tab_nonaktif = tema.warna(WARNA_BORDER_TAB_NONAKTIF);
         let tersedia = tujuan.is_some();
-        let warna = if tersedia { WARNA_AKSEN } else { WARNA_BORDER_TAB_NONAKTIF };
+        let warna = if tersedia { warna_aksen } else { warna_border_tab_nonaktif };
         let mut tombol = div()
             .id(nama)
             .w(px(LEBAR_TOMBOL_TOOLBAR))
@@ -108,7 +119,7 @@ impl JendelaTerminal {
             .child(buat_ikon(ikon, UKURAN_IKON, warna));
         if let Some(id) = tujuan {
             tombol =
-                tombol.cursor(CursorStyle::PointingHand).hover(|gaya| gaya.bg(rgb(WARNA_TAB_AKTIF))).on_mouse_down(
+                tombol.cursor(CursorStyle::PointingHand).hover(move |gaya| gaya.bg(rgb(warna_tab_aktif))).on_mouse_down(
                     MouseButton::Left,
                     konteks.listener(move |terminal, _, jendela, konteks| {
                         terminal.pilih_sesi(id, jendela, konteks);
@@ -119,6 +130,12 @@ impl JendelaTerminal {
         tombol
     }
     pub(super) fn buat_tab_sesi(&self, jendela: &Window, konteks: &mut Context<Self>) -> impl IntoElement {
+        let tema = crate::tema::PaletTema::dari_konteks(konteks);
+        let warna_aksen = tema.warna(WARNA_AKSEN);
+        let warna_tab_aktif = tema.warna(WARNA_TAB_AKTIF);
+        let warna_tab_hover = tema.warna(WARNA_TAB_HOVER);
+        let warna_tab_aktif_kaca = tema.kaca(WARNA_TAB_AKTIF_KACA);
+        let warna_tab_nonaktif_kaca = tema.kaca(WARNA_TAB_NONAKTIF_KACA);
         let id_aktif = self.manajer.id_tab_aktif();
         let semua_id: Vec<_> = self.manajer.daftar_tab().collect();
         let indeks_aktif = semua_id.iter().position(|id| Some(*id) == id_aktif).unwrap_or(0);
@@ -141,7 +158,7 @@ impl JendelaTerminal {
             .overflow_hidden();
         for id in semua_id[rentang].iter().copied() {
             let aktif = id_aktif == Some(id);
-            let warna_kaca = if aktif { WARNA_TAB_AKTIF_KACA } else { WARNA_TAB_NONAKTIF_KACA };
+            let warna_kaca = if aktif { warna_tab_aktif_kaca } else { warna_tab_nonaktif_kaca };
             let mut tab = div()
                 .flex()
                 .flex_shrink_0()
@@ -181,8 +198,8 @@ impl JendelaTerminal {
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
-                    .hover(|gaya| gaya.bg(rgb(WARNA_TAB_AKTIF)))
-                    .child(buat_ikon(Ikon::Edit, UKURAN_IKON_KECIL, WARNA_AKSEN))
+                    .hover(move |gaya| gaya.bg(rgb(warna_tab_aktif)))
+                    .child(buat_ikon(Ikon::Edit, UKURAN_IKON_KECIL, warna_aksen))
                     .on_mouse_down(
                         MouseButton::Left,
                         konteks.listener(move |terminal, _, jendela, konteks| {
@@ -201,9 +218,9 @@ impl JendelaTerminal {
                         .items_center()
                         .justify_center()
                         .cursor(CursorStyle::PointingHand)
-                        .hover(|gaya| gaya.bg(rgb(WARNA_TAB_HOVER)))
-                        .text_color(rgb(WARNA_AKSEN))
-                        .child(buat_ikon(Ikon::Tutup, UKURAN_IKON_KECIL, WARNA_AKSEN))
+                        .hover(move |gaya| gaya.bg(rgb(warna_tab_hover)))
+                        .text_color(rgb(warna_aksen))
+                        .child(buat_ikon(Ikon::Tutup, UKURAN_IKON_KECIL, warna_aksen))
                         .on_mouse_down(
                             MouseButton::Left,
                             konteks.listener(move |terminal, _, jendela, konteks| {
@@ -214,7 +231,7 @@ impl JendelaTerminal {
                 );
             }
             if aktif {
-                tab = tab.child(div().absolute().top(px(0.0)).left(px(0.0)).w_full().h(px(2.0)).bg(rgb(WARNA_AKSEN)));
+                tab = tab.child(div().absolute().top(px(0.0)).left(px(0.0)).w_full().h(px(2.0)).bg(rgb(warna_aksen)));
             }
             daftar = daftar.child(tab);
         }
@@ -229,10 +246,10 @@ impl JendelaTerminal {
                 .items_center()
                 .justify_center()
                 .rounded_md()
-                .text_color(rgb(WARNA_AKSEN))
+                .text_color(rgb(warna_aksen))
                 .cursor(CursorStyle::PointingHand)
-                .hover(|gaya| gaya.bg(rgb(WARNA_TAB_HOVER)))
-                .child(buat_ikon(Ikon::Tambah, UKURAN_IKON, WARNA_AKSEN))
+                .hover(move |gaya| gaya.bg(rgb(warna_tab_hover)))
+                .child(buat_ikon(Ikon::Tambah, UKURAN_IKON, warna_aksen))
                 .on_mouse_down(
                     MouseButton::Left,
                     konteks.listener(|terminal, _, jendela, konteks| {
@@ -251,10 +268,10 @@ impl JendelaTerminal {
                 .items_center()
                 .justify_center()
                 .rounded_md()
-                .text_color(rgb(WARNA_AKSEN))
+                .text_color(rgb(warna_aksen))
                 .cursor(CursorStyle::PointingHand)
-                .hover(|gaya| gaya.bg(rgb(WARNA_TAB_AKTIF)))
-                .child(buat_ikon(Ikon::BukaMenu, UKURAN_IKON, WARNA_AKSEN))
+                .hover(move |gaya| gaya.bg(rgb(warna_tab_aktif)))
+                .child(buat_ikon(Ikon::BukaMenu, UKURAN_IKON, warna_aksen))
                 .on_mouse_down(
                     MouseButton::Left,
                     konteks.listener(|terminal, kejadian: &gpui::MouseDownEvent, _, konteks| {
@@ -272,17 +289,17 @@ impl JendelaTerminal {
             .items_center()
             .justify_center()
             .rounded_md()
-            .text_color(rgb(WARNA_AKSEN))
+            .text_color(rgb(warna_aksen))
             .cursor(CursorStyle::PointingHand)
-            .hover(|gaya| gaya.bg(rgb(WARNA_TAB_AKTIF)))
+            .hover(move |gaya| gaya.bg(rgb(warna_tab_aktif)))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(buat_ikon(Ikon::Split, UKURAN_IKON, WARNA_AKSEN))
-                    .child("Split")
-                    .child(buat_ikon(Ikon::BukaMenu, UKURAN_IKON_KECIL, WARNA_AKSEN)),
+                    .child(buat_ikon(Ikon::Split, UKURAN_IKON, warna_aksen))
+                    .child(self.pengaturan.bahasa().teks(Kunci::Split))
+                    .child(buat_ikon(Ikon::BukaMenu, UKURAN_IKON_KECIL, warna_aksen)),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -339,5 +356,57 @@ impl JendelaTerminal {
             );
         }
         toolbar.child(aksi).child(div().flex_1()).child(split).child(self.buat_tombol_cari(konteks))
+            .child(self.buat_tombol_pengaturan(konteks))
+    }
+}
+
+#[cfg(test)]
+mod pengujian {
+    use super::{kapasitas_tab, lebar_daftar_tab, lebar_label_tab, rentang_tab};
+    use crate::tema::komponen::{JARAK_TAB, KETEBALAN_BORDER_KACA, LEBAR_LABEL_TAB_MIN, LEBAR_TOMBOL_TAB};
+    #[test]
+    fn halaman_tab_aktif_selalu_terlihat() {
+        assert_eq!(rentang_tab(12, 0, 5), 0..5);
+        assert_eq!(rentang_tab(12, 5, 5), 5..10);
+        assert_eq!(rentang_tab(12, 11, 5), 10..12);
+    }
+    #[test]
+    fn pagination_aman_untuk_tampilan_kecil_dan_daftar_kosong() {
+        assert_eq!(rentang_tab(8, 7, 1), 7..8);
+        assert_eq!(rentang_tab(1, 0, 0), 0..1);
+        assert_eq!(rentang_tab(0, 0, 5), 0..0);
+    }
+    #[test]
+    fn kapasitas_mengikuti_lebar_toolbar_dan_navigasi() {
+        assert_eq!(kapasitas_tab(lebar_daftar_tab(800.0, true)), 3);
+        assert_eq!(kapasitas_tab(lebar_daftar_tab(1388.0, true)), 8);
+        assert_eq!(kapasitas_tab(lebar_daftar_tab(1920.0, true)), 12);
+        assert!(lebar_daftar_tab(1388.0, false) > lebar_daftar_tab(1388.0, true));
+    }
+    #[test]
+    fn toolbar_menyediakan_ruang_untuk_pengaturan() {
+        assert_eq!(lebar_daftar_tab(800.0, false), 560.0);
+        assert_eq!(lebar_daftar_tab(800.0, true), 504.0);
+    }
+    #[test]
+    fn ukuran_label_terdistribusi_tanpa_melewati_strip() {
+        for lebar_jendela in [800.0, 1024.0, 1388.0, 1920.0] {
+            let lebar = lebar_daftar_tab(lebar_jendela, true);
+            let jumlah = kapasitas_tab(lebar);
+            let label = lebar_label_tab(lebar, jumlah);
+            let tab = label + 2.0 * LEBAR_TOMBOL_TAB + 2.0 * KETEBALAN_BORDER_KACA;
+            let total = tab * jumlah as f32 + JARAK_TAB * (jumlah - 1) as f32;
+            assert!(label >= LEBAR_LABEL_TAB_MIN);
+            assert!(total <= lebar + 0.1);
+        }
+    }
+    #[test]
+    fn kapasitas_penuh_tanpa_tombol_pagination() {
+        let lebar = 1388.0;
+        let tanpa_navigasi = kapasitas_tab(lebar_daftar_tab(lebar, false));
+        let dengan_navigasi = kapasitas_tab(lebar_daftar_tab(lebar, true));
+        assert!(tanpa_navigasi >= dengan_navigasi);
+        assert_eq!(tanpa_navigasi, 8);
+        assert_eq!(dengan_navigasi, 8);
     }
 }

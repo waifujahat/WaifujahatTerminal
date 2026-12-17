@@ -28,6 +28,9 @@ fn dekorasi_eksekusi(siklus: &SiklusPerintah) -> Option<(String, u32)> {
 
 impl JendelaTerminal {
     pub(super) fn buat_panel_terminal(&self, jendela: &mut Window, konteks: &mut Context<Self>) -> impl IntoElement {
+        let tema = crate::tema::PaletTema::dari_konteks(konteks);
+        let warna_border_kaca = tema.warna(WARNA_BORDER_KACA);
+        let warna_kaca_panel = tema.kaca(WARNA_KACA_PANEL);
         let susunan = self.manajer.tab_aktif().expect("Tab aktif tidak tersedia");
         div()
             .id("susunan-panel")
@@ -40,11 +43,13 @@ impl JendelaTerminal {
             .overflow_hidden()
             .rounded_sm()
             .border_1()
-            .border_color(rgb(WARNA_BORDER_KACA))
-            .bg(rgba(WARNA_KACA_PANEL))
+            .border_color(rgb(warna_border_kaca))
+            .bg(rgba(warna_kaca_panel))
             .child(self.buat_simpul_panel(susunan.akar(), &[], susunan.jumlah() > 1, jendela, konteks))
     }
     fn buat_kontrol_panel(&self, id: IdSesi, tampilkan_tutup: bool, konteks: &mut Context<Self>) -> AnyElement {
+        let tema = crate::tema::PaletTema::dari_konteks(konteks);
+        let warna_aksen = tema.warna(WARNA_AKSEN);
         let ruang = self.manajer.ambil(id).expect("Sesi panel tidak tersedia");
         let mut informasi = div().flex_1().min_w_0().flex().items_center().px_1();
         if !ruang.mode_grid_aktif()
@@ -68,9 +73,9 @@ impl JendelaTerminal {
                     .justify_center()
                     .rounded_sm()
                     .cursor(CursorStyle::PointingHand)
-                    .text_color(rgb(WARNA_AKSEN))
-                    .hover(|gaya| gaya.bg(rgb(WARNA_HOVER_TUTUP_PANEL)).text_color(rgb(0xffffff)))
-                    .child(buat_ikon(Ikon::Tutup, UKURAN_IKON_KECIL, WARNA_AKSEN))
+                    .text_color(rgb(warna_aksen))
+                    .hover(move |gaya| gaya.bg(rgb(WARNA_HOVER_TUTUP_PANEL)).text_color(rgb(0xffffff)))
+                    .child(buat_ikon(Ikon::Tutup, UKURAN_IKON_KECIL, warna_aksen))
                     .on_mouse_down(
                         MouseButton::Left,
                         konteks.listener(move |terminal, _, jendela, konteks| {
@@ -95,6 +100,9 @@ impl JendelaTerminal {
         jendela: &mut Window,
         konteks: &mut Context<Self>,
     ) -> AnyElement {
+        let tema = crate::tema::PaletTema::dari_konteks(konteks);
+        let warna_aksen = tema.warna(WARNA_AKSEN);
+        let warna_border_panel_nonaktif = tema.warna(WARNA_BORDER_PANEL_NONAKTIF);
         match simpul {
             SimpulPanel::Tunggal(id) => {
                 let ruang = self.manajer.ambil(*id).expect("Sesi panel tidak tersedia");
@@ -111,7 +119,7 @@ impl JendelaTerminal {
                 if tampilkan_border {
                     panel = panel
                         .border_1()
-                        .border_color(rgb(if aktif { WARNA_AKSEN } else { WARNA_BORDER_PANEL_NONAKTIF }))
+                        .border_color(rgb(if aktif { warna_aksen } else { warna_border_panel_nonaktif }))
                         .p_2()
                         .gap_1();
                 }
@@ -164,5 +172,50 @@ impl JendelaTerminal {
                     .into_any_element()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pengujian_dekorasi_eksekusi {
+    use std::time::{Duration, Instant};
+    use super::dekorasi_eksekusi;
+    use waifujahat_terminal::terminal::SiklusPerintah;
+    #[test]
+    fn tidak_menampilkan_status_sebelum_eksekusi() {
+        let siklus = SiklusPerintah::baru_dengan_konfirmasi(false);
+        assert_eq!(dekorasi_eksekusi(&siklus), None);
+    }
+    #[test]
+    fn membedakan_berjalan_berhasil_dan_gagal() {
+        let mut siklus = SiklusPerintah::baru_dengan_konfirmasi(false);
+        let waktu = Instant::now();
+        assert!(siklus.mulai(0, waktu));
+        assert_eq!(dekorasi_eksekusi(&siklus), Some(("◌ #1".into(), 0xbc9aff)));
+        assert!(siklus.selesai_dengan_kode(waktu, Some(0)));
+        assert_eq!(dekorasi_eksekusi(&siklus), Some(("✓ #1".into(), 0x72d4ab)));
+        assert!(siklus.mulai(0, waktu));
+        assert!(siklus.selesai_dengan_kode(waktu, Some(7)));
+        assert_eq!(dekorasi_eksekusi(&siklus), Some(("× #2".into(), 0xf1adad)));
+    }
+    #[test]
+    fn status_tidak_diketahui_tidak_ditandai_berhasil() {
+        let mut siklus = SiklusPerintah::baru_dengan_konfirmasi(false);
+        let waktu = Instant::now();
+        assert!(siklus.mulai(0, waktu));
+        assert!(siklus.selesai_dengan_kode(waktu + Duration::from_secs(1), None));
+        assert_eq!(dekorasi_eksekusi(&siklus), Some(("? #1".into(), 0x8992ab)));
+    }
+    #[test]
+    fn setiap_panel_menampilkan_riwayat_sesinya_sendiri() {
+        let mut pertama = SiklusPerintah::baru_dengan_konfirmasi(false);
+        let mut kedua = SiklusPerintah::baru_dengan_konfirmasi(false);
+        let waktu = Instant::now();
+        assert!(pertama.mulai(1, waktu));
+        assert!(pertama.selesai_dengan_kode(waktu, Some(0)));
+        assert!(pertama.mulai(2, waktu));
+        assert!(kedua.mulai(1, waktu));
+        assert!(kedua.selesai_dengan_kode(waktu, Some(3)));
+        assert_eq!(dekorasi_eksekusi(&pertama), Some(("◌ #2".into(), 0xbc9aff)));
+        assert_eq!(dekorasi_eksekusi(&kedua), Some(("× #1".into(), 0xf1adad)));
     }
 }

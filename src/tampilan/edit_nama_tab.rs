@@ -8,6 +8,7 @@
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+use waifujahat_terminal::lokalisasi::Kunci;
 use gpui::{
     ClipboardItem, Context, CursorStyle, Font, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, ShapedLine, TextRun, Window, div, prelude::*, px, rgb, rgba,
@@ -214,6 +215,11 @@ impl JendelaTerminal {
         true
     }
     pub(super) fn buat_edit_nama_tab(&self, jendela: &Window, konteks: &mut Context<Self>) -> impl IntoElement {
+        let tema = crate::tema::PaletTema::dari_konteks(konteks);
+        let warna_aksen = tema.warna(WARNA_AKSEN);
+        let warna_editor_tab = tema.warna(WARNA_EDITOR_TAB);
+        let warna_input_editor_tab = tema.warna(WARNA_INPUT_EDITOR_TAB);
+        let warna_seleksi_editor_tab = tema.warna(WARNA_SELEKSI_EDITOR_TAB);
         let edit = self.edit_nama_tab.as_ref().expect("Editor nama tab tidak tersedia");
         let lebar = (f32::from(jendela.viewport_size().width) - 16.0).clamp(1.0, LEBAR_EDITOR_TAB_MAKSIMUM);
         let teks = edit.masukan.teks().to_owned();
@@ -245,7 +251,7 @@ impl JendelaTerminal {
                     .top(px(0.0))
                     .w(akhir - awal)
                     .h(px(TINGGI_BARIS_EDITOR_TAB))
-                    .bg(rgb(WARNA_SELEKSI_EDITOR_TAB)),
+                    .bg(rgb(warna_seleksi_editor_tab)),
             );
         }
         isi_input = isi_input.child(teks);
@@ -257,7 +263,7 @@ impl JendelaTerminal {
                     .top(px(0.0))
                     .w(px(1.0))
                     .h(px(TINGGI_BARIS_EDITOR_TAB))
-                    .bg(rgb(WARNA_AKSEN)),
+                    .bg(rgb(warna_aksen)),
             );
         }
         div()
@@ -321,14 +327,14 @@ impl JendelaTerminal {
                     .p_3()
                     .gap_2()
                     .rounded_md()
-                    .bg(rgba((WARNA_EDITOR_TAB << 8) | 0xcc))
+                    .bg(rgba((warna_editor_tab << 8) | 0xcc))
                     .on_mouse_down(
                         MouseButton::Left,
                         konteks.listener(|_, _, _, konteks| {
                             konteks.stop_propagation();
                         }),
                     )
-                    .child(div().text_color(rgb(WARNA_TEKS)).child("Rename"))
+                    .child(div().text_color(rgb(WARNA_TEKS)).child(self.pengaturan.bahasa().teks(Kunci::GantiNama)))
                     .child(
                         div()
                             .on_children_prepainted(move |batas, _, _| {
@@ -347,7 +353,7 @@ impl JendelaTerminal {
                             .font_family("Consolas")
                             .text_size(px(UKURAN_FONT_EDITOR_TAB))
                             .line_height(px(TINGGI_BARIS_EDITOR_TAB))
-                            .bg(rgb(WARNA_INPUT_EDITOR_TAB))
+                            .bg(rgb(warna_input_editor_tab))
                             .text_color(rgb(WARNA_TEKS))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -375,7 +381,17 @@ impl JendelaTerminal {
                             )
                             .child(isi_input),
                     )
-                    .child(div().text_xs().text_color(rgb(WARNA_AKSEN)).child("Enter : Save | Esc : Cancel")),
+                    .child(div().text_xs().text_color(rgb(warna_aksen)).child(self.pengaturan.bahasa().teks(Kunci::ShortcutNama))),
             )
     }
 }
+
+#[cfg(all(test, feature = "local-tests"))]
+#[rustfmt::skip]
+#[path = "../../tests/unit/regresi_editor_nama_tab.rs"]
+mod regresi_editor_nama_tab;
+
+#[cfg(all(test, feature = "local-tests"))]
+#[rustfmt::skip]
+#[path = "../../tests/unit/regresi_interaksi_nama_tab.rs"]
+mod regresi_interaksi_nama_tab;

@@ -29,6 +29,8 @@ use super::{
 };
 
 use io::{jalankan_pembaca_sesi, jalankan_penulis_sesi, pasang_sinyal};
+#[cfg(test)]
+use super::kanal_sinyal_runtime;
 use anyhow::{Context, Result, anyhow};
 
 #[derive(Debug)]
@@ -475,5 +477,234 @@ impl Drop for WaifujahatSession {
     fn drop(&mut self) {
         drop(self.penerima_peristiwa.take());
         let _ = self.mulai_penutupan();
+    }
+}
+
+#[cfg(test)]
+mod pengujian_native {
+    use super::*;
+    fn jalankan_uji(skrip: &str, cwd: &Path) -> WaifujahatSession {
+        let profil = ProfilShell::WindowsPowerShell;
+        let mut perintah = WaifujahatPtyCommand::new(profil.lokasi_program().unwrap());
+        perintah.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", skrip].map(OsString::from));
+        perintah.cwd(cwd);
+        perintah.env("WAIFUJAHAT_REL003B2_VALUE", "NATIVE_SESSION_OK");
+        perintah.env("WAIFUJAHAT_REL003B2_CWD", cwd.as_os_str());
+        WaifujahatSession::jalankan(JenisSesiTerminal::Lokal(profil), perintah, Some(cwd.to_owned())).unwrap()
+    }
+    #[test]
+    fn proses_native_keluar_tanpa_output_membangunkan_runtime() {
+        use std::{future::Future, pin::Pin, process::{Command, Stdio}, task::{Context, Poll, Wake, Waker}};
+        struct Bangunkan(Sender<()>);
+        impl Wake for Bangunkan {
+            fn wake(self: Arc<Self>) { let _ = self.0.send(()); }
+        }
+        let (pengirim, mut penerima) = kanal_sinyal_runtime();
+        let (tx, rx) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Bangunkan(tx)));
+        let mut konteks = Context::from_waker(&waker);
+        let mut tunggu = penerima.tunggu();
+        assert_eq!(Pin::new(&mut tunggu).poll(&mut konteks), Poll::Pending);
+        let mut anak = Command::new(ProfilShell::Cmd.lokasi_program().unwrap())
+            .args(["/D", "/C", "exit 37"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .spawn().unwrap();
+        let proses = anak.as_handle().try_clone_to_owned().unwrap();
+        let tutup = buat_event_penutupan().unwrap();
+        let pekerja = thread::spawn(move || {
+            pantau_proses(&proses, &tutup, &OnceLock::from(pengirim)).unwrap();
+        });
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(Pin::new(&mut tunggu).poll(&mut konteks), Poll::Ready(()));
+        assert_eq!(anak.wait().unwrap().code(), Some(37));
+        pekerja.join().unwrap();
+    }
+    #[test]
+    fn pembatalan_wait_mendahului_proses_yang_sudah_berakhir() {
+        let proses = buat_event_penutupan().unwrap();
+        let tutup = buat_event_penutupan().unwrap();
+        assert_ne!(unsafe { SetEvent(proses.as_raw_handle()) }, 0);
+        assert_ne!(unsafe { SetEvent(tutup.as_raw_handle()) }, 0);
+        assert!(!tunggu_proses_atau_penutupan(&proses, &tutup).unwrap());
+    }
+    #[test]
+    fn pembatalan_wait_membangunkan_pekerja_tanpa_proses_keluar() {
+        let proses = buat_event_penutupan().unwrap();
+        let tutup = buat_event_penutupan().unwrap();
+        let event = tutup.try_clone().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let pekerja = thread::spawn(move || {
+            tx.send(tunggu_proses_atau_penutupan(&proses, &event).unwrap()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(30)).is_err());
+        assert_ne!(unsafe { SetEvent(tutup.as_raw_handle()) }, 0);
+        assert!(!rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        pekerja.join().unwrap();
+    }
+    #[test]
+    fn rel003b2_native_session_env_cwd_exit_eof() {
+        let cwd = tempfile::tempdir().unwrap();
+        let mut sesi = jalankan_uji(
+            "if ((Get-Location).Path -ne $env:WAIFUJAHAT_REL003B2_CWD) { exit 91 }; Write-Output $env:WAIFUJAHAT_REL003B2_VALUE; exit 37",
+            cwd.path(),
+        );
+        let batas = Instant::now() + Duration::from_secs(20);
+        let mut output = Vec::new();
+        let mut akhir = 0;
+        loop {
+            while let Some(pesan) = sesi.try_ambil() {
+                match pesan {
+                    PesanTerminal::Keluaran(byte) => output.extend(byte),
+                    PesanTerminal::Berakhir => akhir += 1,
+                    PesanTerminal::Kesalahan(teks) => panic!("{teks}"),
+                }
+            }
+            if let StatusProsesTerminal::Berakhir { kode_keluar } = sesi.status_proses().unwrap() {
+                assert_eq!(kode_keluar, 37);
+                sesi.tutup_pty_setelah_proses_berakhir().unwrap();
+                if akhir == 1 && sesi.penutupan_selesai().unwrap() {
+                    break;
+                }
+            }
+            assert!(Instant::now() < batas, "Native session shutdown timeout");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(String::from_utf8_lossy(&output).contains("NATIVE_SESSION_OK"));
+        assert_eq!(akhir, 1);
+        assert!(sesi.kirim("x").is_err());
+        assert!(sesi.try_ambil().is_none());
+    }
+    #[test]
+    fn penutupan_diminta_menguras_output_dan_menunggu_worker() {
+        let cwd = tempfile::tempdir().unwrap();
+        let mut sesi = jalankan_uji("Write-Output R3_NATIVE_READY; Start-Sleep -Seconds 60", cwd.path());
+        let proses = sesi.sumber.as_ref().unwrap().proses.as_ref().unwrap().as_handle().try_clone_to_owned().unwrap();
+        let batas = Instant::now() + Duration::from_secs(20);
+        let mut output = Vec::new();
+        while !String::from_utf8_lossy(&output).contains("R3_NATIVE_READY") {
+            if let Some(pesan) = sesi.try_ambil() {
+                match pesan {
+                    PesanTerminal::Keluaran(byte) => output.extend(byte),
+                    PesanTerminal::Berakhir => panic!("Sesi berakhir sebelum permintaan penutupan"),
+                    PesanTerminal::Kesalahan(teks) => panic!("{teks}"),
+                }
+            }
+            assert!(Instant::now() < batas, "Native startup timeout");
+            thread::sleep(Duration::from_millis(5));
+        }
+        sesi.mulai_penutupan().unwrap();
+        assert!(sesi.kirim("x").is_err());
+        let batas = Instant::now() + Duration::from_secs(20);
+        let mut akhir = 0;
+        loop {
+            while let Some(pesan) = sesi.try_ambil() {
+                match pesan {
+                    PesanTerminal::Keluaran(byte) => output.extend(byte),
+                    PesanTerminal::Berakhir => akhir += 1,
+                    PesanTerminal::Kesalahan(teks) => panic!("{teks}"),
+                }
+            }
+            if akhir == 1 && sesi.penutupan_selesai().unwrap() {
+                break;
+            }
+            assert!(Instant::now() < batas, "Native requested shutdown timeout");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(akhir, 1);
+        assert!(sesi.try_ambil().is_none());
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        assert_eq!(unsafe { WaitForSingleObject(proses.as_raw_handle(), 0) }, WAIT_OBJECT_0);
+    }
+    #[test]
+    fn sinyal_native_dua_sesi_mempertahankan_output() {
+        use std::{future::Future, pin::Pin, task::{Context, Poll, Wake, Waker}};
+        struct Bangunkan(thread::Thread);
+        impl Wake for Bangunkan {
+            fn wake(self: Arc<Self>) { self.0.unpark(); }
+        }
+        let cwd = tempfile::tempdir().unwrap();
+        let (pengirim, mut penerima) = kanal_sinyal_runtime();
+        let mut sesi_a = jalankan_uji("Start-Sleep -Milliseconds 400; Write-Output SIGNAL_A; exit 0", cwd.path());
+        let mut sesi_b = jalankan_uji("Start-Sleep -Milliseconds 400; Write-Output SIGNAL_B; exit 0", cwd.path());
+        assert!(sesi_a.pasang_sinyal_runtime(pengirim.clone()));
+        assert!(sesi_b.pasang_sinyal_runtime(pengirim.clone()));
+        assert!(!sesi_a.pasang_sinyal_runtime(pengirim));
+        let waker = Waker::from(Arc::new(Bangunkan(thread::current())));
+        let mut konteks = Context::from_waker(&waker);
+        let batas = Instant::now() + Duration::from_secs(20);
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        loop {
+            let mut tunggu = penerima.tunggu();
+            while Pin::new(&mut tunggu).poll(&mut konteks) == Poll::Pending {
+                let sisa = batas.saturating_duration_since(Instant::now());
+                assert!(!sisa.is_zero(), "Runtime signal timeout");
+                thread::park_timeout(sisa);
+            }
+            for (sesi, data) in [(&sesi_a, &mut a), (&sesi_b, &mut b)] {
+                while let Some(pesan) = sesi.try_ambil() {
+                    match pesan {
+                        PesanTerminal::Keluaran(byte) => data.extend(byte),
+                        PesanTerminal::Kesalahan(teks) => panic!("{teks}"),
+                        PesanTerminal::Berakhir => {}
+                    }
+                }
+            }
+            if a.windows(8).any(|w| w == b"SIGNAL_A") && b.windows(8).any(|w| w == b"SIGNAL_B") {
+                break;
+            }
+            assert!(Instant::now() < batas, "Native output timeout");
+        }
+        assert!(!a.windows(8).any(|w| w == b"SIGNAL_B"));
+        assert!(!b.windows(8).any(|w| w == b"SIGNAL_A"));
+        let pekerja_a = sesi_a.pekerja_penutupan.take().unwrap();
+        let pekerja_b = sesi_b.pekerja_penutupan.take().unwrap();
+        drop(sesi_a);
+        drop(sesi_b);
+        let batas = Instant::now() + Duration::from_secs(15);
+        for pekerja in [pekerja_a, pekerja_b] {
+            while !pekerja.is_finished() {
+                assert!(Instant::now() < batas, "Native signal cleanup timeout");
+                thread::sleep(Duration::from_millis(5));
+            }
+            pekerja.join().unwrap().unwrap();
+        }
+    }
+    #[test]
+    fn rel003b2_native_session_child_job_cleanup() {
+        let cwd = tempfile::tempdir().unwrap();
+        let mut sesi = jalankan_uji(
+            r"$p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList '-NoProfile','-Command','Start-Sleep 60' -NoNewWindow -PassThru; Write-Output CHILD_STARTED; Start-Sleep 60",
+            cwd.path(),
+        );
+        let batas = Instant::now() + Duration::from_secs(15);
+        while sesi.sumber.as_ref().unwrap().proses.as_ref().unwrap().jumlah_proses_job_sesi().unwrap() < 2 {
+            while sesi.try_ambil().is_some() {}
+            assert!(Instant::now() < batas, "Child belum menjadi anggota job");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let pekerja = sesi.pekerja_penutupan.take().unwrap();
+        drop(sesi);
+        let batas = Instant::now() + Duration::from_secs(15);
+        while !pekerja.is_finished() {
+            assert!(Instant::now() < batas, "Job cleanup timeout");
+            thread::sleep(Duration::from_millis(10));
+        }
+        pekerja.join().unwrap().unwrap();
+    }
+    #[test]
+    fn rel003b2_native_session_cancel_output_backpressure() {
+        let cwd = tempfile::tempdir().unwrap();
+        let mut sesi = jalankan_uji("while ($true) { [Console]::WriteLine('X' * 1000) }", cwd.path());
+        let pekerja = sesi.pekerja_penutupan.take().unwrap();
+        thread::sleep(Duration::from_millis(500));
+        sesi.kirim_bytes(&vec![b'x'; 1024 * 1024]).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        drop(sesi);
+        let batas = Instant::now() + Duration::from_secs(15);
+        while !pekerja.is_finished() {
+            assert!(Instant::now() < batas, "Native cancellation timeout");
+            thread::sleep(Duration::from_millis(10));
+        }
+        pekerja.join().unwrap().unwrap();
     }
 }

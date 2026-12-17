@@ -79,3 +79,23 @@ impl ParserModeKitty {
         (data.len(), None)
     }
 }
+
+#[cfg(test)]
+mod rel002b_tests {
+    use super::*;
+    #[test]
+    fn rel002b_kitty_payload_bukan_perintah() {
+        let mut parser = ParserModeKitty::baru();
+        let data = b"\x1b]0;\x1b[>3u\x07\x1b[?u";
+        assert_eq!(parser.terima(data), (data.len(), Some(PerintahModeKitty::Tanya)));
+    }
+    #[test]
+    fn rel002b_kitty_parameter_invalid_dan_pemulihan() {
+        let mut parser = ParserModeKitty::baru();
+        for data in [b"\x1b[>65536u".as_slice(), b"\x1b[>1:2u", b"\x1b[>1;2;3u", b"\x1b[>1 u"] {
+            assert_eq!(parser.terima(data), (data.len(), None));
+        }
+        assert_eq!(parser.terima(b"\x1b[?25;1049hrest"), (11, Some(PerintahModeKitty::PeralihanLayar)));
+        assert_eq!(parser.terima(b"\x1b[>2u"), (5, Some(PerintahModeKitty::Dorong(2))));
+    }
+}

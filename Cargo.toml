@@ -5,7 +5,7 @@ repository = "https://github.com/waifujahat/WaifujahatTerminal"
 version = "0.1.0"
 edition = "2024"
 description = "Native desktop terminal built with Rust and GPUI"
-license = "Apache-2.0"
+license-file = "LICENSE"
 publish = false
 build = "build.rs"
 
@@ -16,7 +16,10 @@ FileDescription = "Waifujahat Terminal"
 CompanyName = "waifujahat"
 InternalName = "waifujahat-terminal"
 OriginalFilename = "waifujahat-terminal.exe"
-LegalCopyright = "Copyright (C) 2026 Nurwidhi Maulana Nugraha (waifujahat)."
+LegalCopyright = "Copyright (C) 2026 Nurwidhi Maulana Nugraha (waifujahat). All rights reserved."
+
+[features]
+local-tests = []
 
 [dependencies]
 anyhow = "1.0.104"
