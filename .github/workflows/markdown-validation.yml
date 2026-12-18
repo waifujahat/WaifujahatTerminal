@@ -1,0 +1,53 @@
+name: Markdown Validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Markdown local links
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download and verify Lychee v0.24.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          install_dir="$RUNNER_TEMP/waifujahat-lychee"
+          mkdir -p "$install_dir"
+          archive="$install_dir/lychee.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --output "$archive" 'https://github.com/lycheeverse/lychee/releases/download/lychee-v0.24.2/lychee-x86_64-unknown-linux-gnu.tar.gz'
+          printf '%s  %s\n' '1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a' "$archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$install_dir"
+          mapfile -d '' -t executables < <(find "$install_dir" -type f -name lychee -print0)
+          if [[ "${#executables[@]}" -ne 1 ]]; then
+            echo 'Expected exactly one verified Lychee executable.' >&2
+            exit 1
+          fi
+          install -m 0755 "${executables[0]}" "$RUNNER_TEMP/waifujahat-lychee-bin"
+          "$RUNNER_TEMP/waifujahat-lychee-bin" --version
+      - name: Check tracked Markdown local links
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t markdown_files < <(git ls-files -z -- '*.md')
+          if [[ "${#markdown_files[@]}" -eq 0 ]]; then
+            echo 'No tracked Markdown files found.' >&2
+            exit 1
+          fi
+          "$RUNNER_TEMP/waifujahat-lychee-bin" --offline --no-progress -- "${markdown_files[@]}"
