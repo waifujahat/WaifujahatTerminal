@@ -13,6 +13,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-72D4AB?style=flat-square" alt="Apache License 2.0"></a>
   </p>
   <p>
+    <a href="#demo">Demo</a> <img src="./assets/readme-animated/cool-colours.gif" width="18" alt="">
     <a href="#features">Features</a> <img src="./assets/readme-animated/cool-colours.gif" width="18" alt="">
     <a href="#architecture">Architecture</a> <img src="./assets/readme-animated/cool-colours.gif" width="18" alt="">
     <a href="#quick-start">Quick Start</a> <img src="./assets/readme-animated/cool-colours.gif" width="18" alt="">
@@ -34,6 +35,18 @@ Waifujahat Terminal is a Windows desktop terminal for developers who want to use
 
 > [!NOTE]
 > The repository currently distributes source code only. No prebuilt executable or installer is provided. This is an actively developed project, not a claim of a production-ready or independently audited binary release.
+
+<p align="center"><img src="./assets/readme-animated/1pxRainbowLine.gif" width="100%" alt=""></p>
+
+<a name="demo"></a>
+
+## [Demo](#demo) <img src="./assets/readme-animated/blue-butterfly-holo.gif" width="44" alt="">
+
+A recorded development preview of Waifujahat Terminal. The current source may differ from the recording.
+
+https://github.com/user-attachments/assets/cfd43168-e3cf-4cc6-862f-51681e4c013a
+
+[View the original demo on GitHub](https://github.com/waifujahat/WaifujahatTerminal/issues/1)
 
 <p align="center"><img src="./assets/readme-animated/1pxRainbowLine.gif" width="100%" alt=""></p>
 
