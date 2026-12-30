@@ -6,7 +6,8 @@
  */
 
 use std::{cell::RefCell, collections::VecDeque, ops::Range, path::Path};
-use super::IdentitasBatasVt;
+use super::{IdentitasBatasVt, IdSesi, ProfilShell, SaranDrafIntelligence, ShellIntelligence};
+use super::intelligence_runtime::DrafIntelligence;
 use super::motor::RentangBlokPerintah;
 
 const BATAS_BLOK_PERINTAH: usize = 128;
@@ -56,6 +57,7 @@ pub struct KeadaanSesi {
     integrasi_shell: ParserIntegrasiShell,
     integrasi_shell_aktif: bool,
     integrasi_shell_diizinkan: bool,
+    draf_intelligence: Option<DrafIntelligence>,
 }
 
 impl KeadaanSesi {
@@ -109,6 +111,7 @@ impl KeadaanSesi {
             integrasi_shell: ParserIntegrasiShell::baru(),
             integrasi_shell_aktif: false,
             integrasi_shell_diizinkan,
+            draf_intelligence: None,
         })
     }
     pub fn catat_arsip_tersimpan(&mut self, jumlah: usize) -> Result<(), &'static str> {
@@ -126,6 +129,7 @@ impl KeadaanSesi {
         Some(self.viewport_arsip.rentang(jumlah_arsip, self.motor.jumlah_baris_riwayat(), self.motor.ukuran().1))
     }
     pub fn terima(&mut self, keluaran: &[u8]) -> Vec<PenandaShell> {
+        if !keluaran.is_empty() { self.batal_draf_intelligence(); }
         self.posisi_penanda_terakhir.clear();
         self.layar.terima(keluaran);
         if !self.integrasi_shell_diizinkan {
@@ -306,6 +310,44 @@ impl KeadaanSesi {
             }
             HasilNavigasiPerintah::TidakAda => false,
         }
+    }
+    fn draf_intelligence_diizinkan(&self) -> bool {
+        self.integrasi_shell_diizinkan && self.siklus.siap() && !self.motor.layar_alternatif_aktif()
+            && self.motor.offset_riwayat() == 0 && self.nomor_navigasi_perintah.is_none() && self.seleksi.rentang().is_none()
+    }
+    pub fn buka_draf_intelligence(&mut self, sesi: IdSesi, profil: ProfilShell) -> bool {
+        self.batal_draf_intelligence();
+        if !self.draf_intelligence_diizinkan() { return false; }
+        let shell = match profil {
+            ProfilShell::WindowsPowerShell | ProfilShell::PowerShell7 => ShellIntelligence::PowerShell,
+            ProfilShell::Cmd => ShellIntelligence::Cmd,
+            ProfilShell::GitBash => ShellIntelligence::Bash,
+        };
+        self.draf_intelligence = DrafIntelligence::baru(sesi, shell, self.siklus.jumlah_eksekusi());
+        self.draf_intelligence.is_some()
+    }
+    pub fn batal_draf_intelligence(&mut self) { self.draf_intelligence = None; }
+    fn draf_intelligence_aktif(&self, sesi: IdSesi) -> bool {
+        self.draf_intelligence_diizinkan() && self.draf_intelligence.as_ref()
+            .is_some_and(|draf| draf.cocok(sesi, self.siklus.jumlah_eksekusi()))
+    }
+    pub fn ubah_draf_intelligence(&mut self, sesi: IdSesi, teks: &str, kursor_byte: usize) -> bool {
+        if !self.draf_intelligence_aktif(sesi) { return false; }
+        let berhasil = self.draf_intelligence.as_mut().is_some_and(|draf| draf.ubah(teks, kursor_byte));
+        if !berhasil { self.batal_draf_intelligence(); }
+        berhasil
+    }
+    pub fn teks_draf_intelligence(&self, sesi: IdSesi) -> Option<&str> {
+        if !self.draf_intelligence_aktif(sesi) { return None; }
+        self.draf_intelligence.as_ref().map(DrafIntelligence::teks)
+    }
+    pub fn saran_draf_intelligence(&self, sesi: IdSesi) -> Vec<SaranDrafIntelligence> {
+        if !self.draf_intelligence_aktif(sesi) { return Vec::new(); }
+        self.draf_intelligence.as_ref().map_or_else(Vec::new, DrafIntelligence::saran)
+    }
+    pub fn terapkan_saran_draf_intelligence(&mut self, sesi: IdSesi, saran: SaranDrafIntelligence) -> bool {
+        if !self.draf_intelligence_aktif(sesi) { return false; }
+        self.draf_intelligence.as_mut().is_some_and(|draf| draf.terapkan(saran))
     }
     pub fn integrasi_shell_aktif(&self) -> bool { self.integrasi_shell_aktif }
     pub fn direktori_terakhir(&self) -> Option<&Path> {

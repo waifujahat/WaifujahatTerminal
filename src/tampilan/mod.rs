@@ -474,6 +474,9 @@ impl JendelaTerminal {
         self.mouse_ditekan(kejadian, jendela, konteks);
     }
     pub(super) fn proses_tombol(&mut self, kejadian: &KeyDownEvent, jendela: &mut Window, konteks: &mut Context<Self>) {
+        if (self.dialog_penutupan || self.menu_pengaturan || self.menu_bahasa || self.menu_split.is_some()
+            || self.menu_profil.is_some() || self.edit_nama_tab.is_some() || self.tarikan_panel.is_some())
+            && let Some(bridge) = self.ruang().sesi.as_ref().and_then(waifujahat_terminal::terminal::SesiTerminal::inline) { bridge.clear(); }
         if self.dialog_penutupan {
             if kejadian.keystroke.key.eq_ignore_ascii_case("escape") {
                 self.batalkan_dialog_penutupan(konteks);
@@ -560,6 +563,21 @@ impl JendelaTerminal {
             return;
         }
         let pengubah = &kejadian.keystroke.modifiers;
+        let inline_eligible = jendela.is_window_active() && self.fokus.is_focused(jendela) && self.ruang().inline_diizinkan();
+        if let Some(bridge) = self.ruang().sesi.as_ref().and_then(waifujahat_terminal::terminal::SesiTerminal::inline) {
+            let plain = !pengubah.control && !pengubah.alt && !pengubah.platform && !pengubah.shift;
+            if !inline_eligible { bridge.clear(); }
+            else if plain && !kejadian.is_held && ((matches!(nama.as_str(), "escape" | "esc") && bridge.dismiss())
+                || (matches!(nama.as_str(), "up" | "arrowup") && bridge.move_selection(false))
+                || (matches!(nama.as_str(), "down" | "arrowdown") && bridge.move_selection(true))) {
+                self.kepemilikan_tombol.tandai_dibatalkan(&identitas);
+                konteks.stop_propagation(); konteks.notify(); return;
+            } else if plain && nama == "tab" && !kejadian.is_held { bridge.authorize(); }
+            else if !pengubah.control && !pengubah.alt && !pengubah.platform
+                && kejadian.keystroke.key_char.as_ref().is_some_and(|t| t.len() == 1 && t.as_bytes()[0].is_ascii_graphic() || t == " ") {
+                bridge.arm();
+            } else { bridge.clear(); }
+        }
         if let Some(mundur) = arah_shortcut_navigasi_perintah(
             &nama,
             pengubah.control,

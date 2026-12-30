@@ -761,18 +761,18 @@ impl MesinVt {
         bungkus_asal: bool,
     ) -> Option<RencanaViewport> {
         let logis = self.isi_logis();
-        self.rencana_logis(&logis, self.proyeksi_reflow(kolom)?, tinggi, (kursor, bungkus_asal), (0, 0), kolom)
+        self.rencana_logis(&logis, self.proyeksi_reflow(kolom)?, tinggi, (kursor, bungkus_asal, false), (0, 0), kolom)
     }
     fn rencana_logis(
         &self,
         logis: &[BarisLogis],
         baris: Vec<BarisReflow>,
         tinggi: usize,
-        posisi: ((usize, usize), bool),
+        posisi: ((usize, usize), bool, bool),
         batas_riwayat: (usize, usize),
         kolom: usize,
     ) -> Option<RencanaViewport> {
-        let (kursor, bungkus_asal) = posisi;
+        let (kursor, bungkus_asal, izinkan_bungkus_baru) = posisi;
         let (jumlah_riwayat, awal_minimum) = batas_riwayat;
         if !(1..=512).contains(&tinggi) {
             return None;
@@ -811,7 +811,7 @@ impl MesinVt {
                     tujuan = Some((i, offset, false));
                     break;
                 }
-                if offset == panjang && bungkus_asal && panjang == kolom {
+                if offset == panjang && panjang == kolom && (bungkus_asal || (izinkan_bungkus_baru && !b.sambung)) {
                     tujuan = Some((i, kolom - 1, true));
                     break;
                 }
@@ -1005,7 +1005,7 @@ impl MesinVt {
             &logis,
             proyeksi,
             tinggi,
-            (self.kursor, self.bungkus),
+            (self.kursor, self.bungkus, native && self.bungkus_otomatis),
             (self.riwayat.len(), awal_minimum),
             kolom,
         )?;
@@ -1017,7 +1017,7 @@ impl MesinVt {
                 &logis,
                 Self::proyeksi_logis(&logis, kolom)?,
                 tinggi,
-                (posisi, false),
+                (posisi, false, false),
                 (self.riwayat.len(), awal_minimum),
                 kolom,
             )?;

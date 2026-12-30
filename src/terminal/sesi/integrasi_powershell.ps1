@@ -12,6 +12,7 @@ $global:WaifujahatPromptAsli = $function:prompt
 function global:prompt {
     $berhasil = $?
     $kodeNative = $global:LASTEXITCODE
+    if ($null -ne $global:WInlinePromptCount) { $global:WInlinePromptCount++ }
 
     $kesalahanTerbaru = $null
 
@@ -99,6 +100,7 @@ try {
         $global:WaifujahatKesalahanTerakhir = $Error[0]
     }
 
+    if ($global:WInlineCmdletReady -eq $true) { WInlinePublishProject -Combined }
     [Console]::Write(
         ('{0}]133;A{1}' -f $escape, $bell)
     )

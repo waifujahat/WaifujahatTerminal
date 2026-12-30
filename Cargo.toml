@@ -25,8 +25,10 @@ local-tests = []
 anyhow = "1.0.104"
 gpui = { package = "gpui-pre", version = "=0.3.12" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12" }
+quick-xml = "=0.41.0"
 regex = "1"
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "=1.0.157"
 toml = "1.2.2"
 tempfile = "3"
 

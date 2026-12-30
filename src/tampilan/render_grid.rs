@@ -6,9 +6,11 @@
  */
 
 use std::{ops::Range, time::Duration};
-use gpui::{Context, CursorStyle, MouseButton, Window, div, prelude::*, px, rgb};
+use gpui::{Context, CursorStyle, MouseButton, Window, div, prelude::*, px, rgb, rgba};
 use super::{JendelaTerminal, ruang_sesi::RuangSesi};
 use crate::tema::kontras::PaletKontras;
+use crate::tema::komponen::{WARNA_EDITOR_TAB, WARNA_SELEKSI_EDITOR_TAB};
+use waifujahat_terminal::terminal::intelligence_lanjutan::Kind;
 use crate::tema::{WARNA_AKSEN, WARNA_LATAR, WARNA_TEKS};
 use waifujahat_terminal::terminal::{HasilEksekusi, HasilPencarian, IdSesi, KeadaanSesi, SiklusPerintah};
 
@@ -446,6 +448,7 @@ impl RuangSesi {
         let lebar_gutter = self.lebar_gutter_eksekusi();
         let mut keluaran = div()
             .id(format!("keluaran-grid-{}", id.nilai()))
+            .relative()
             .w_full()
             .flex_1()
             .min_h_0()
@@ -664,7 +667,83 @@ impl RuangSesi {
             }
             keluaran = keluaran.child(elemen_baris);
         }
+        if let Some(bridge) = self.sesi.as_ref().and_then(waifujahat_terminal::terminal::SesiTerminal::inline) {
+            let eligible = panel_aktif && jendela.is_window_active() && self.inline_diizinkan() && !sedang_melihat_riwayat;
+            let visible = kursor_terlihat && baris_kursor < tinggi_tampilan
+                && kolom_kursor < jumlah_kolom && jumlah_kolom >= 24 && tinggi_tampilan >= 4;
+            if !eligible { bridge.clear(); }
+            else if !visible { bridge.suspend_presentation(); }
+            else if let Some(view) = bridge.present() {
+                let x = lebar_gutter + kolom_kursor as f32 * lebar_karakter;
+                let y = baris_kursor as f32 * tinggi_baris;
+                let available = jumlah_kolom as f32 * lebar_karakter;
+                let width = available.min(440.0);
+                let left = x.min((lebar_gutter + available - width).max(lebar_gutter));
+                let row_height = 22.0f32;
+                let viewport = tinggi_tampilan as f32 * tinggi_baris;
+                let below = (viewport - y - tinggi_baris).max(0.0);
+                let above = y;
+                let use_below = below >= above;
+                let space = if use_below { below } else { above };
+                let capacity = ((space - 32.0) / row_height).floor().max(0.0) as usize;
+                let count = view.offers.len().min(capacity).min(8);
+                if count == 0 { bridge.suspend_presentation(); }
+                else {
+                    if let Some(offer) = view.offers.get(view.selected)
+                        && offer.kind == Kind::Prediction
+                        && let Some(suffix) = offer.text.strip_prefix(&view.text)
+                        && !suffix.contains('\n') && suffix.len() <= jumlah_kolom - kolom_kursor
+                    {
+                        keluaran = keluaran.child(div().absolute().left(px(x)).top(px(y))
+                            .text_color(rgba((warna_aksen << 8) | 0x8c)).child(suffix.to_owned()));
+                    }
+                    let first = view.selected.saturating_sub(count - 1);
+                    let height = count as f32 * row_height + 30.0;
+                    let top = if use_below { y + tinggi_baris } else { (y - height).max(0.0) };
+                    let mut popup = div().absolute().left(px(left)).top(px(top)).w(px(width))
+                        .flex().flex_col().p_1().rounded_md().border_1().border_color(rgb(warna_aksen))
+                        .bg(rgb(tema.warna(WARNA_EDITOR_TAB))).text_xs();
+                    popup = popup.child(div().h(px(row_height)).whitespace_nowrap().overflow_hidden()
+                        .text_color(rgb(warna_aksen)).child("Suggest from waifujahat"));
+                    for (index, offer) in view.offers.iter().enumerate().skip(first).take(count) {
+                        let label = match offer.kind {
+                            Kind::Prediction => "Prediction", Kind::Correction => "Correction",
+                            Kind::Multiline => "Multiline", Kind::Warning => "Warning",
+                        };
+                        let message = if offer.kind == Kind::Warning { inline_warning(&offer.text).to_owned() }
+                            else { offer.text.replace('\n', " ↵ ") };
+                        let mut row = div().h(px(row_height)).flex().items_center().gap_2().px_1();
+                        if index == view.selected { row = row.bg(rgb(tema.warna(WARNA_SELEKSI_EDITOR_TAB))); }
+                        popup = popup.child(row.child(div().w(px(81.0)).flex_shrink_0().text_color(rgb(warna_aksen)).child(label))
+                            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(message)));
+                    }
+                    keluaran = keluaran.child(popup);
+                }
+            }
+        }
         keluaran
+    }
+}
+
+fn inline_warning(code: &str) -> &str {
+    match code {
+        "DiLuarRepositoriGit" => "Git repository not detected",
+        "ManifestCargoTidakAda" => "Cargo.toml not detected",
+        "PesanCommitBelumAda" => "Commit message is missing",
+        "NamaBranchBelumAda" => "Branch name is missing",
+        "NamaExampleBelumAda" => "Example name is missing",
+        "NamaPaketBelumAda" => "Package name is missing",
+        "TargetBelumAda" => "Target is missing",
+        "DotNetConfigurationMissing" | "CMakeConfigurationMissing" => "Configuration is missing",
+        "DotNetTestFilterMissing" => "Test filter is missing",
+        "DotNetFrameworkMissing" => "Target framework is missing",
+        "CMakeBuildDirectoryMissing" | "CTestDirectoryMissing" => "Build directory is missing",
+        "CMakePresetMissing" => "Preset name is missing",
+        "CMakeSourceMissing" => "Source directory is missing",
+        "RustcDiagnosticCodeMissing" => "Diagnostic code is missing",
+        "CargoDepthMissing" | "GitCountMissing" => "Numeric argument is missing",
+        "FilePathMissing" => "File path is missing",
+        _ => code,
     }
 }
 
