@@ -65,12 +65,12 @@ impl Gate {
         if input.prompt>self.project_prompt{self.project_prompt=input.prompt;self.project=None;}
         self.pending=None;self.presented=false;self.project_input=None;
         let mut offers:Vec<InlineOffer>=static_offers.into_iter().map(InlineOffer::from).collect();
-        if (matches!(input.text.split(' ').next(),Some("cmake"|"ctest"|"dotnet")) || !offers.iter().any(|o|o.replacement().is_some()))
-            && let Some(project)=self.project_for(input.prompt){
+        if (matches!(input.text.split(' ').next(),Some("cmake"|"ctest"|"dotnet"|"npm"|"pnpm"|"yarn"|"bun"|"python"|"py"|"uv"|"poetry"|"pytest"))
+            || !offers.iter().any(|o|o.replacement().is_some())) && let Some(project)=self.project_for(input.prompt){
             let project_offers=project.choices(input);
-            if !project_offers.is_empty(){
+            if !project_offers.is_empty() || project.owns_node_slot(input){
                 offers=project_offers.into_iter().map(|text|InlineOffer{kind:Kind::Prediction,text}).collect();
-                self.project_input=Some(ProjectInput{prompt:input.prompt,revision:input.revision,text:input.text.to_owned()});
+                if !offers.is_empty(){self.project_input=Some(ProjectInput{prompt:input.prompt,revision:input.revision,text:input.text.to_owned()});}
             }
         }
         self.view=(!offers.is_empty()).then(||InlineView{text:input.text.to_owned(),offers,selected:0});true
@@ -287,6 +287,25 @@ mod tests{
             let prompt=idx as u64+1;assert!(g.publish_context(prompt,Some(1)));assert!(g.finish_project(prompt,project_discovery::combined_fixture()));
             let i=Input{prompt,..input(text,prompt)};g.arm();assert!(g.update(i));assert_eq!(g.present().unwrap().offers[0].text,want);assert!(g.authorize());assert_eq!(g.accept(i).as_deref(),Some(want));assert!(g.accept(i).is_none());
         }
+    }
+    #[test]fn expanded_project_explicit_tab_and_stale_guard(){
+        let mut g=Gate::new();
+        for (idx,(text,want)) in [("npm run de","npm run deploy"),("npm run build:","npm run build:preview"),
+            ("uv run insp","uv run inspect-local"),("python -m pytest integ","python -m pytest integration_tests")].into_iter().enumerate(){
+            let prompt=idx as u64+1;assert!(g.publish_context(prompt,Some(1)));assert!(g.finish_project(prompt,project_discovery::combined_fixture()));
+            let i=Input{prompt,..input(text,prompt)};g.arm();assert!(g.update(i));assert_eq!(g.present().unwrap().offers[0].text,want);
+            assert!(g.authorize());assert_eq!(g.accept(i).as_deref(),Some(want));assert!(g.accept(i).is_none());
+        }
+        g.publish_context(5,Some(1));g.finish_project(5,project_discovery::combined_fixture());
+        let i=Input{prompt:5,..input("npm run build:p",5)};g.arm();g.update(i);g.present();assert!(g.authorize());
+        assert!(g.accept(Input{revision:6,..i}).is_none());
+    }
+    #[test]fn expanded_node_slot_suppresses_guessed_script(){
+        let mut g=Gate::new();g.publish_context(1,Some(1));g.finish_project(1,project_discovery::combined_fixture());
+        g.arm();g.update(input("npm run te",1));assert!(g.present().is_none());
+        g.arm();g.update(input("npm run deploy",2));assert!(g.present().is_none());
+        assert!(g.publish_context(2,None));g.arm();g.update(Input{prompt:2,..input("npm run te",3)});
+        assert!(g.present().is_some());
     }
     #[test]fn unified_context_stale_rejected(){
         let mut g=Gate::new();assert!(g.publish_context(1,Some(1)));assert!(g.finish_project(1,project_discovery::combined_fixture()));

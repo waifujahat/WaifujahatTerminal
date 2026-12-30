@@ -2,15 +2,16 @@
  * Waifujahat Terminal
  * Author : waifujahat
  * Module : Terminal / Project discovery
- * Purpose : Reads bounded explicit Cargo metadata from authenticated local prompt context.
+ * Purpose : Reads bounded explicit project metadata from authenticated local prompt context.
  */
 use std::{fs::{File,OpenOptions},io::Read,os::windows::fs::{MetadataExt,OpenOptionsExt},path::{Path,PathBuf}};
 use super::intelligence_lanjutan::{Context,Input,Project};
-use super::{FaktaLingkunganIntelligence,project_cmake::{self,CMakeProject},project_dotnet::{self,DotNetProject}};
+use super::{FaktaLingkunganIntelligence,project_cmake::{self,CMakeProject},project_dotnet::{self,DotNetProject},
+    project_node::{self,NodeProject},project_python::{self,PythonProject}};
 
 pub(super) const MAX_BYTES:usize=65536;
 pub(super) const MAX_NAMES:usize=64;
-const MAX_NAME:usize=64;
+pub(super) const MAX_NAME:usize=64;
 
 #[link(name="kernel32")]
 unsafe extern "system" {
@@ -25,7 +26,10 @@ pub(super) fn safe_name(s:&str)->bool{
         && s.bytes().all(|b|b.is_ascii_alphanumeric() || b"_.-".contains(&b)) && !s.contains("..")
 }
 pub(super) fn names<'a>(values:impl Iterator<Item=&'a str>)->Vec<String>{
-    let mut out:Vec<_>=values.filter(|s|safe_name(s)).map(str::to_owned).collect();
+    names_with(values,safe_name)
+}
+pub(super) fn names_with<'a>(values:impl Iterator<Item=&'a str>,valid:impl Fn(&str)->bool)->Vec<String>{
+    let mut out:Vec<_>=values.filter(|s|valid(s)).map(str::to_owned).collect();
     out.sort_by(|a,b|a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()).then(a.cmp(b)));
     out.dedup();
     if out.len()>MAX_NAMES{return Vec::new();}
@@ -64,7 +68,9 @@ pub(super) fn read_manifest(path:&Path)->Option<Vec<u8>>{
     (bytes.len()<=MAX_BYTES).then_some(bytes)
 }
 #[derive(Default)]
-pub(super) struct ProjectSnapshot {cargo:Option<CargoProject>,cmake:Option<CMakeProject>,dotnet:Option<DotNetProject>}
+pub(super) struct ProjectSnapshot {
+    cargo:Option<CargoProject>,cmake:Option<CMakeProject>,dotnet:Option<DotNetProject>,node:Option<NodeProject>,python:Option<PythonProject>
+}
 impl From<CargoProject> for ProjectSnapshot {
     fn from(cargo:CargoProject)->Self{Self{cargo:Some(cargo),..Self::default()}}
 }
@@ -73,6 +79,8 @@ impl ProjectSnapshot {
         match text.split(' ').next().unwrap_or(""){
             "cmake"|"ctest"=>if self.cmake.is_some(){Context{project:Project::CMake,..Context::default()}}else{Context::default()},
             "dotnet"=>if self.dotnet.is_some(){Context{project:Project::DotNet,..Context::default()}}else{Context::default()},
+            "npm"|"pnpm"|"yarn"|"bun"=>if self.node.is_some(){Context{project:Project::NodeJs,..Context::default()}}else{Context::default()},
+            "python"|"py"|"uv"|"poetry"|"pytest"=>if self.python.is_some(){Context{project:Project::Python,..Context::default()}}else{Context::default()},
             _=>self.cargo.as_ref().map_or_else(Context::default,CargoProject::context)
         }
     }
@@ -81,9 +89,12 @@ impl ProjectSnapshot {
             "cargo"=>self.cargo.as_ref().map(|p|p.choices(input)).unwrap_or_default(),
             "cmake"|"ctest"=>self.cmake.as_ref().map(|p|p.choices(input)).unwrap_or_default(),
             "dotnet"=>self.dotnet.as_ref().map(|p|p.choices(input)).unwrap_or_default(),
+            "npm"|"pnpm"|"yarn"|"bun"=>self.node.as_ref().map(|p|p.choices(input)).unwrap_or_default(),
+            "python"|"py"|"uv"|"poetry"|"pytest"=>self.python.as_ref().map(|p|p.choices(input)).unwrap_or_default(),
             _=>Vec::new()
         }
     }
+    pub(super) fn owns_node_slot(&self,input:Input<'_>)->bool{self.node.is_some() && project_node::slot(input).is_some()}
 }
 pub(super) fn discover(path:&str)->Option<ProjectSnapshot>{
     let (root,parts)=local_parts(path)?;
@@ -98,8 +109,11 @@ pub(super) fn discover(path:&str)->Option<ProjectSnapshot>{
     let cargo=read_manifest(&current.join("Cargo.toml")).and_then(|data|parse(&data));
     let cmake=read_manifest(&current.join("CMakePresets.json")).and_then(|data|project_cmake::parse(&data));
     let dotnet=project_dotnet::discover(&current);
+    let node=read_manifest(&current.join("package.json")).and_then(|data|project_node::parse(&data));
+    let python=read_manifest(&current.join("pyproject.toml")).and_then(|data|project_python::parse(&data));
     drop(guards);
-    (cargo.is_some() || cmake.is_some() || dotnet.is_some()).then_some(ProjectSnapshot{cargo,cmake,dotnet})
+    (cargo.is_some() || cmake.is_some() || dotnet.is_some() || node.is_some() || python.is_some())
+        .then_some(ProjectSnapshot{cargo,cmake,dotnet,node,python})
 }
 impl CargoProject {
     pub(super) fn context(&self)->Context{Context{project:Project::Rust,cargo:FaktaLingkunganIntelligence::AdaTerverifikasi,..Context::default()}}
@@ -119,7 +133,9 @@ pub(super) fn combined_fixture()->ProjectSnapshot{
     let cargo=parse(b"[package]\nname='demo-rust'\n[features]\nfast=[]");
     let cmake=project_cmake::parse(br#"{"version":3,"configurePresets":[{"name":"dev"}]}"#);
     let dotnet=project_dotnet::test_fixture();
-    ProjectSnapshot{cargo,cmake,dotnet:Some(dotnet)}
+    let node=project_node::parse(br#"{"name":"fixture","scripts":{"deploy":"never run","build:preview":"never run","lint-local":"never run"}}"#);
+    let python=project_python::parse(b"[project]\nname='fixture'\n[project.scripts]\ninspect-local='fixture.cli:main'\n[tool.pytest.ini_options]\ntestpaths=['integration_tests']\n");
+    ProjectSnapshot{cargo,cmake,dotnet:Some(dotnet),node,python}
 }
 #[cfg(test)]
 mod tests{
@@ -133,6 +149,17 @@ mod tests{
     #[test]fn exact_grammar(){let p=fixture();for (text,expected) in [("cargo test -p demo","cargo test -p demo-rust"),("cargo check --features fa","cargo check --features fast"),("cargo run --bin demo","cargo run --bin demo-cli"),("cargo run --example qui","cargo run --example quickstart")]{assert_eq!(p.choices(input(text)),[expected]);}}
     #[test]fn no_unsafe_or_exact_completion(){let p=fixture();for text in ["cargo run --bin demo-cli","cargo run --bin ","cargo run --bin -d","cargo run --bin d;","cargo run --bin d/","cargo run --bin d..","cargo run -q --bin d","cargo run --bin d\n","cargo doc --bin d","cargo install --bin d","Cargo run --bin d"]{assert!(p.choices(input(text)).is_empty(),"{text}");}assert!(p.choices(Input{selected:true,..input("cargo run --bin d")}).is_empty());}
     #[test]fn path_shape(){assert!(local_parts(r"C:\").is_some());assert!(local_parts(r"E:\safe\project").is_some());for path in [r"\\server\share",r"\\?\C:\x",r"C:relative",r"C:\a\..\b",r"C:\a:stream",r"C:\a.",r"C:\a ",r"C:\a/b",r"C:\a\\b"]{assert!(local_parts(path).is_none(),"{path}");}}
+    #[test]fn expanded_context_and_routing(){
+        let s=combined_fixture();
+        for (text,want,project) in [("npm run build:p","npm run build:preview",Project::NodeJs),
+            ("pnpm run de","pnpm run deploy",Project::NodeJs),("uv run insp","uv run inspect-local",Project::Python),
+            ("python -m pytest integ","python -m pytest integration_tests",Project::Python)]{
+            assert_eq!(s.context(text).project,project);assert_eq!(s.choices(input(text)),[want]);
+        }
+        assert!(s.owns_node_slot(input("npm run missing")));assert!(!s.owns_node_slot(input("npm install d")));
+        assert!(s.choices(input("npm run missing")).is_empty());
+        assert!(ProjectSnapshot::default().choices(input("uv run insp")).is_empty());
+    }
     #[test]fn unified_context_and_routing(){
         let s=combined_fixture();
         for (text,want,project) in [("cargo check --features fa","cargo check --features fast",Project::Rust),

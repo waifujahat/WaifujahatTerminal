@@ -22,7 +22,8 @@ function global:WInlineBuffer {
 }
 function global:WInlineQuery([string]$operation,$state) {
     if ($state.line.Length -gt 256 -or $state.line -match '[^\x20-\x7E\n]') {return 'N'}
-    if ($state.selection -or $state.cursor -ne $state.line.Length -or $state.line -match '[^a-zA-Z0-9 _./?+`\n-]') {return 'N'}
+    if ($state.selection -or $state.cursor -ne $state.line.Length) {return 'N'}
+    if ($state.line -match '[^a-zA-Z0-9 _./?+`\n-]' -and $state.line -cnotmatch '^(?:npm (?:run|run-script)|(?:pnpm|yarn|bun) run) [A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$') {return 'N'}
     $root=($state.line -split ' |\n',2)[0]
     if (-not $root) {return 'N'}
     if ($root -notin $global:WInlineRoots -and $root -notin $global:WInlineRootTypos) {
@@ -172,6 +173,11 @@ try {
     }
     if ($keys.Count -gt 0) {
         Set-PSReadLineKeyHandler -Chord $keys -BriefDescription 'WaifujahatInlineSelfInsert' -ScriptBlock $insert
+    }
+    $colon=@($bound | Where-Object {$_.Key -ceq ':' -or $_.Key -ieq 'Shift+;'})
+    if ($colon.Count -eq 0 -or ($colon.Count -eq 1 -and $colon[0].Function -eq 'SelfInsert')) {
+        try {Set-PSReadLineKeyHandler -Chord ':' -BriefDescription 'WaifujahatInlineProjectColon' -ScriptBlock $insert -ErrorAction Stop}
+        catch {}
     }
     $continuation=@($bound | Where-Object {$_.Key -ceq '`'})
     if ($continuation.Count -eq 0 -or ($continuation.Count -eq 1 -and $continuation[0].Function -eq 'SelfInsert')) {

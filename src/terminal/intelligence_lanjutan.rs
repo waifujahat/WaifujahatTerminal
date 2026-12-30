@@ -15,7 +15,7 @@ const MAX_INPUT_BYTES: usize = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family { Git, Rust, DotNet, CMake, Native, PowerShell, Scripting, Containers, System, Editor, Build, Cloud, Database, Network }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Project { Unknown, Git, Rust, RustGit, DotNet, CMake, NativeCpp }
+pub enum Project { Unknown, Git, Rust, RustGit, DotNet, CMake, NativeCpp, NodeJs, Python }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Context {
     pub project: Project,
@@ -477,7 +477,7 @@ fn weight(context:Context,family:Family)->u16 {
     match (context.project,family) {
         (Project::Rust|Project::RustGit,Family::Rust)|(Project::Git|Project::RustGit,Family::Git)
         |(Project::DotNet,Family::DotNet)|(Project::CMake|Project::NativeCpp,Family::CMake)
-        |(Project::NativeCpp,Family::Native)=>40,_=>0,
+        |(Project::NativeCpp,Family::Native)|(Project::NodeJs|Project::Python,Family::Scripting)=>40,_=>0,
     }
 }
 fn push(list:&mut Vec<Offer>,offer:Offer) {
