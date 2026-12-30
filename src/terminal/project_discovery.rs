@@ -12,6 +12,7 @@ use super::{FaktaLingkunganIntelligence,project_cmake::{self,CMakeProject},proje
 pub(super) const MAX_BYTES:usize=65536;
 pub(super) const MAX_NAMES:usize=64;
 pub(super) const MAX_NAME:usize=64;
+const MAX_WORKSPACE_MEMBERS:usize=4;
 
 #[link(name="kernel32")]
 unsafe extern "system" {
@@ -36,9 +37,7 @@ pub(super) fn names_with<'a>(values:impl Iterator<Item=&'a str>,valid:impl Fn(&s
     let collisions:Vec<_>=out.windows(2).filter(|w|w[0].eq_ignore_ascii_case(&w[1])).map(|w|w[0].to_ascii_lowercase()).collect();
     out.retain(|s|!collisions.contains(&s.to_ascii_lowercase()));out
 }
-pub(super) fn parse(bytes:&[u8])->Option<CargoProject>{
-    if bytes.len()>MAX_BYTES{return None;}
-    let root=std::str::from_utf8(bytes).ok()?.parse::<toml::Table>().ok()?;
+fn parse_table(root:&toml::Table)->Option<CargoProject>{
     let package=root.get("package").and_then(toml::Value::as_table);
     let workspace=root.get("workspace").and_then(toml::Value::as_table);
     if package.is_none() && workspace.is_none(){return None;}
@@ -47,6 +46,55 @@ pub(super) fn parse(bytes:&[u8])->Option<CargoProject>{
     let explicit=|key:&str|names(root.get(key).and_then(toml::Value::as_array).into_iter().flatten()
         .filter_map(|v|v.as_table()?.get("name")?.as_str()));
     Some(CargoProject{packages,features,bins:explicit("bin"),examples:explicit("example")})
+}
+#[cfg(test)]
+pub(super) fn parse(bytes:&[u8])->Option<CargoProject>{
+    if bytes.len()>MAX_BYTES{return None;}
+    parse_table(&std::str::from_utf8(bytes).ok()?.parse::<toml::Table>().ok()?)
+}
+fn member_path(path:&str)->bool{
+    path.len()<=128 && path.split('/').count()<=2 && path.split('/').all(|s|{
+        if !safe_name(s) || s.ends_with('.') {return false;}
+        let base=s.split('.').next().unwrap_or("").to_ascii_uppercase();
+        !matches!(base.as_str(),"CON"|"PRN"|"AUX"|"NUL")
+            && !["COM","LPT"].iter().any(|p|base.strip_prefix(*p).is_some_and(|n|n.len()==1 && n.as_bytes()[0].is_ascii_digit()))
+    })
+}
+fn member_paths(value:Option<&toml::Value>)->Option<Vec<&str>>{
+    let Some(value)=value else{return Some(Vec::new());};
+    let entries=value.as_array()?;
+    if entries.len()>MAX_WORKSPACE_MEMBERS{return None;}
+    let mut paths:Vec<&str>=Vec::new();
+    for entry in entries{
+        let path=entry.as_str()?;
+        if !member_path(path) || paths.iter().any(|p|p.eq_ignore_ascii_case(path)){return None;}
+        paths.push(path);
+    }
+    Some(paths)
+}
+fn member_package(bytes:&[u8])->Option<String>{
+    if bytes.len()>MAX_BYTES{return None;}
+    let root=std::str::from_utf8(bytes).ok()?.parse::<toml::Table>().ok()?;
+    if root.contains_key("workspace"){return None;}
+    let package=root.get("package")?.as_table()?;
+    if package.contains_key("workspace"){return None;}
+    let name=package.get("name")?.as_str()?;
+    safe_name(name).then(||name.to_owned())
+}
+fn parse_workspace(bytes:&[u8],mut load:impl FnMut(&str)->Option<Vec<u8>>)->Option<CargoProject>{
+    if bytes.len()>MAX_BYTES{return None;}
+    let root=std::str::from_utf8(bytes).ok()?.parse::<toml::Table>().ok()?;
+    let mut cargo=parse_table(&root)?;
+    let Some(workspace)=root.get("workspace").and_then(toml::Value::as_table)else{return Some(cargo);};
+    let (Some(members),Some(excluded))=(member_paths(workspace.get("members")),member_paths(workspace.get("exclude")))else{return Some(cargo);};
+    let mut packages=cargo.packages.clone();
+    for member in members{
+        if excluded.iter().any(|p|p.eq_ignore_ascii_case(member)){continue;}
+        let Some(name)=load(member).and_then(|data|member_package(&data))else{return Some(cargo);};
+        if packages.iter().any(|p|p.eq_ignore_ascii_case(&name)){return Some(cargo);}
+        packages.push(name);
+    }
+    cargo.packages=names(packages.iter().map(String::as_str));Some(cargo)
 }
 fn local_parts(path:&str)->Option<(&str,Vec<&str>)>{
     let b=path.as_bytes();
@@ -66,6 +114,13 @@ pub(super) fn read_manifest(path:&Path)->Option<Vec<u8>>{
     if !meta.is_file() || meta.file_attributes()&0x400!=0 || meta.len()>MAX_BYTES as u64{return None;}
     let mut bytes=Vec::new();file.take((MAX_BYTES+1) as u64).read_to_end(&mut bytes).ok()?;
     (bytes.len()<=MAX_BYTES).then_some(bytes)
+}
+fn read_workspace_member(root:&Path,member:&str)->Option<Vec<u8>>{
+    if !member_path(member){return None;}
+    let mut directory=root.to_path_buf();let mut guards=Vec::new();
+    for part in member.split('/'){directory.push(part);guards.push(open_dir(&directory)?);}
+    let result=read_manifest(&directory.join("Cargo.toml"));
+    drop(guards);result
 }
 #[derive(Default)]
 pub(super) struct ProjectSnapshot {
@@ -109,7 +164,7 @@ pub(super) fn discover(path:&str)->Option<ProjectSnapshot>{
     if !target.strip_prefix(r"\Device\HarddiskVolume").is_some_and(|n|!n.is_empty() && n.bytes().all(|b|b.is_ascii_digit())){return None;}
     let mut current=PathBuf::from(root);let mut guards=vec![open_dir(&current)?];
     for part in parts{current.push(part);guards.push(open_dir(&current)?);}
-    let cargo=read_manifest(&current.join("Cargo.toml")).and_then(|data|parse(&data));
+    let cargo=read_manifest(&current.join("Cargo.toml")).and_then(|data|parse_workspace(&data,|member|read_workspace_member(&current,member)));
     let cmake=read_manifest(&current.join("CMakePresets.json")).and_then(|data|project_cmake::parse(&data));
     let dotnet=project_dotnet::discover(&current);
     let node=read_manifest(&current.join("package.json")).and_then(|data|project_node::parse(&data));
@@ -148,6 +203,56 @@ mod tests{
     fn input(text:&str)->Input<'_>{Input{session:1,prompt:1,revision:1,cursor:text.len(),selected:false,text,context:Context::default()}}
     #[test]fn explicit_metadata(){let p=fixture();assert_eq!(p.packages,["demo-rust"]);assert_eq!(p.features,["fast","portable"]);assert_eq!(p.bins,["demo-cli"]);assert_eq!(p.examples,["quickstart"]);assert_eq!(p.context().project,Project::Rust);}
     #[test]fn no_workspace_inference(){assert_eq!(parse(b"[workspace]\nmembers=['crates/*','../elsewhere']").unwrap(),CargoProject::default());}
+    #[test]fn workspace_literal_member_choices(){
+        let p=parse_workspace(b"[workspace]\nmembers=['cli','crates/core']",|path|Some(match path{
+            "cli"=>b"[package]\nname='terminal-cli'".to_vec(),
+            "crates/core"=>b"[package]\nname='engine-core'\n[features]\nchild=[]".to_vec(),_=>panic!("unexpected path")
+        })).unwrap();
+        assert_eq!(p.packages,["engine-core","terminal-cli"]);assert!(p.features.is_empty());
+        let snapshot=ProjectSnapshot::from(p);
+        assert_eq!(snapshot.choices(input("cargo check -p term")),["cargo check -p terminal-cli"]);
+        assert_eq!(snapshot.choices(input("cargo test --package eng")),["cargo test --package engine-core"]);
+        assert!(snapshot.choices(Input{cursor:1,..input("cargo check -p term")}).is_empty());
+        assert!(snapshot.choices(Input{selected:true,..input("cargo check -p term")}).is_empty());
+    }
+    #[test]fn workspace_unsupported_paths_do_not_read(){
+        for path in ["crates/*","../outside","C:/outside","/root","//server/share","a/b/c","a//b","a/../b","a/.","a/NUL.txt","COM1","a.","a b","$variable"]{
+            let root=format!("[package]\nname='root-app'\n[workspace]\nmembers=['safe','{path}']");
+            let p=parse_workspace(root.as_bytes(),|_|panic!("unsupported member must not be read")).unwrap();
+            assert_eq!(p.packages,["root-app"],"{path}");
+        }
+        assert!(!member_path(r"a\b"));assert!(!member_path(&"a".repeat(129)));
+        for value in ["['a','b','c','d','e']","['a','A']","true","[1]"]{
+            let root=format!("[workspace]\nmembers={value}");
+            assert!(parse_workspace(root.as_bytes(),|_|panic!("invalid members must not be read")).unwrap().packages.is_empty());
+        }
+    }
+    #[test]fn workspace_literal_exclude(){
+        let p=parse_workspace(b"[workspace]\nmembers=['cli','crates/core']\nexclude=['CLI']",|path|{
+            assert_eq!(path,"crates/core");Some(b"[package]\nname='engine-core'".to_vec())
+        }).unwrap();assert_eq!(p.packages,["engine-core"]);
+        assert!(parse_workspace(b"[workspace]\nmembers=['cli']\nexclude=['crates/*']",|_|panic!("unsupported exclude")).unwrap().packages.is_empty());
+    }
+    #[test]fn workspace_missing_invalid_and_foreign_member(){
+        for child in [None,Some(b"[package".to_vec()),Some(b"[package]\nname='bad;cmd'".to_vec()),Some(b"[package]\nname='child'\nworkspace='../other'".to_vec()),
+            Some(b"[package]\nname='child'\n[workspace]".to_vec()),Some(vec![b'#';MAX_BYTES+1])]{
+            let p=parse_workspace(b"[package]\nname='root-app'\n[workspace]\nmembers=['ok','child']",|path|if path=="ok"{Some(b"[package]\nname='first'".to_vec())}else{child.clone()}).unwrap();
+            assert_eq!(p.packages,["root-app"]);
+        }
+    }
+    #[test]fn workspace_duplicate_package_names_fail_closed(){
+        let p=parse_workspace(b"[package]\nname='root-app'\n[workspace]\nmembers=['cli']",|_|Some(b"[package]\nname='Root-App'".to_vec())).unwrap();
+        assert_eq!(p.packages,["root-app"]);
+        let p=parse_workspace(b"[workspace]\nmembers=['cli','core']",|_|Some(b"[package]\nname='same'".to_vec())).unwrap();
+        assert!(p.packages.is_empty());
+    }
+    #[test]fn workspace_root_metadata_preserved(){
+        let root=b"[package]\nname='root-app'\n[workspace]\nmembers=['cli']\n[features]\nfast=[]\n[[bin]]\nname='root-bin'\n[[example]]\nname='root-example'";
+        let p=parse_workspace(root,|_|Some(b"[package]\nname='child-app'\n[features]\nchild=[]\n[[bin]]\nname='child-bin'".to_vec())).unwrap();
+        assert_eq!(p.packages,["child-app","root-app"]);assert_eq!(p.features,["fast"]);assert_eq!(p.bins,["root-bin"]);assert_eq!(p.examples,["root-example"]);
+        assert_eq!(p.choices(input("cargo check --features fa")),["cargo check --features fast"]);
+        assert!(p.choices(input("cargo check --features ch")).is_empty());
+    }
     #[test]fn malformed_and_size(){assert!(parse(b"[package").is_none());assert!(parse(&vec![b'#';MAX_BYTES+1]).is_none());assert!(parse(b"[other]").is_none());}
     #[test]fn name_guards_and_collisions(){assert_eq!(names(["ok","bad;cmd","-x","a..b","Foo","foo","x/y","x y","$env","a\n"].into_iter()),["ok"]);assert!(names((0..65).map(|_|"")).is_empty());let vals:Vec<_>=(0..65).map(|i|format!("x{i}")).collect();assert!(names(vals.iter().map(String::as_str)).is_empty());assert!(!safe_name(&"a".repeat(65)));}
     #[test]fn exact_grammar(){let p=fixture();for (text,expected) in [("cargo test -p demo","cargo test -p demo-rust"),("cargo check --features fa","cargo check --features fast"),("cargo run --bin demo","cargo run --bin demo-cli"),("cargo run --example qui","cargo run --example quickstart")]{assert_eq!(p.choices(input(text)),[expected]);}}
