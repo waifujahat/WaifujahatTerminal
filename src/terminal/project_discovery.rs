@@ -7,7 +7,7 @@
 use std::{fs::{File,OpenOptions},io::Read,os::windows::fs::{MetadataExt,OpenOptionsExt},path::{Path,PathBuf}};
 use super::intelligence_lanjutan::{Context,Input,Project};
 use super::{FaktaLingkunganIntelligence,project_cmake::{self,CMakeProject},project_dotnet::{self,DotNetProject},
-    project_node::{self,NodeProject},project_python::{self,PythonProject}};
+    project_node::{self,NodeProject},project_python::{self,PythonProject},project_tasks::{self,TaskProject}};
 
 pub(super) const MAX_BYTES:usize=65536;
 pub(super) const MAX_NAMES:usize=64;
@@ -69,7 +69,7 @@ pub(super) fn read_manifest(path:&Path)->Option<Vec<u8>>{
 }
 #[derive(Default)]
 pub(super) struct ProjectSnapshot {
-    cargo:Option<CargoProject>,cmake:Option<CMakeProject>,dotnet:Option<DotNetProject>,node:Option<NodeProject>,python:Option<PythonProject>
+    cargo:Option<CargoProject>,cmake:Option<CMakeProject>,dotnet:Option<DotNetProject>,node:Option<NodeProject>,python:Option<PythonProject>,tasks:Option<TaskProject>
 }
 impl From<CargoProject> for ProjectSnapshot {
     fn from(cargo:CargoProject)->Self{Self{cargo:Some(cargo),..Self::default()}}
@@ -81,6 +81,7 @@ impl ProjectSnapshot {
             "dotnet"=>if self.dotnet.is_some(){Context{project:Project::DotNet,..Context::default()}}else{Context::default()},
             "npm"|"pnpm"|"yarn"|"bun"=>if self.node.is_some(){Context{project:Project::NodeJs,..Context::default()}}else{Context::default()},
             "python"|"py"|"uv"|"poetry"|"pytest"=>if self.python.is_some(){Context{project:Project::Python,..Context::default()}}else{Context::default()},
+            "make"|"gmake"|"mingw32-make"|"just"=>Context::default(),
             _=>self.cargo.as_ref().map_or_else(Context::default,CargoProject::context)
         }
     }
@@ -91,10 +92,12 @@ impl ProjectSnapshot {
             "dotnet"=>self.dotnet.as_ref().map(|p|p.choices(input)).unwrap_or_default(),
             "npm"|"pnpm"|"yarn"|"bun"=>self.node.as_ref().map(|p|p.choices(input)).unwrap_or_default(),
             "python"|"py"|"uv"|"poetry"|"pytest"=>self.python.as_ref().map(|p|p.choices(input)).unwrap_or_default(),
+            "make"|"gmake"|"mingw32-make"|"just"=>self.tasks.as_ref().map(|p|p.choices(input)).unwrap_or_default(),
             _=>Vec::new()
         }
     }
     pub(super) fn owns_node_slot(&self,input:Input<'_>)->bool{self.node.is_some() && project_node::slot(input).is_some()}
+    pub(super) fn owns_task_slot(&self,input:Input<'_>)->bool{self.tasks.as_ref().is_some_and(|p|p.owns_slot(input))}
 }
 pub(super) fn discover(path:&str)->Option<ProjectSnapshot>{
     let (root,parts)=local_parts(path)?;
@@ -111,9 +114,10 @@ pub(super) fn discover(path:&str)->Option<ProjectSnapshot>{
     let dotnet=project_dotnet::discover(&current);
     let node=read_manifest(&current.join("package.json")).and_then(|data|project_node::parse(&data));
     let python=read_manifest(&current.join("pyproject.toml")).and_then(|data|project_python::parse(&data));
+    let tasks=project_tasks::discover(&current);
     drop(guards);
-    (cargo.is_some() || cmake.is_some() || dotnet.is_some() || node.is_some() || python.is_some())
-        .then_some(ProjectSnapshot{cargo,cmake,dotnet,node,python})
+    (cargo.is_some() || cmake.is_some() || dotnet.is_some() || node.is_some() || python.is_some() || tasks.is_some())
+        .then_some(ProjectSnapshot{cargo,cmake,dotnet,node,python,tasks})
 }
 impl CargoProject {
     pub(super) fn context(&self)->Context{Context{project:Project::Rust,cargo:FaktaLingkunganIntelligence::AdaTerverifikasi,..Context::default()}}
@@ -135,7 +139,7 @@ pub(super) fn combined_fixture()->ProjectSnapshot{
     let dotnet=project_dotnet::test_fixture();
     let node=project_node::parse(br#"{"name":"fixture","scripts":{"deploy":"never run","build:preview":"never run","lint-local":"never run"}}"#);
     let python=project_python::parse(b"[project]\nname='fixture'\n[project.scripts]\ninspect-local='fixture.cli:main'\n[tool.pytest.ini_options]\ntestpaths=['integration_tests']\n");
-    ProjectSnapshot{cargo,cmake,dotnet:Some(dotnet),node,python}
+    ProjectSnapshot{cargo,cmake,dotnet:Some(dotnet),node,python,tasks:Some(project_tasks::test_fixture())}
 }
 #[cfg(test)]
 mod tests{
@@ -159,6 +163,14 @@ mod tests{
         assert!(s.owns_node_slot(input("npm run missing")));assert!(!s.owns_node_slot(input("npm install d")));
         assert!(s.choices(input("npm run missing")).is_empty());
         assert!(ProjectSnapshot::default().choices(input("uv run insp")).is_empty());
+    }
+    #[test]fn task_runner_context_and_routing(){
+        let s=combined_fixture();
+        for (text,want) in [("make comp","make compile-local"),("gmake lint-l","gmake lint-local"),("mingw32-make pack","mingw32-make package-preview"),("just syn","just sync-local")]{
+            assert_eq!(s.context(text),Context::default());assert_eq!(s.choices(input(text)),[want]);assert!(s.owns_task_slot(input(text)));
+        }
+        assert!(s.owns_task_slot(input("make missing")));assert!(s.choices(input("make missing")).is_empty());
+        assert!(!s.owns_task_slot(input("make --help")));assert!(!ProjectSnapshot::default().owns_task_slot(input("just syn")));
     }
     #[test]fn unified_context_and_routing(){
         let s=combined_fixture();

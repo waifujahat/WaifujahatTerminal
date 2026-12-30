@@ -28,6 +28,7 @@ mod project_dotnet;
 mod project_json;
 mod project_node;
 mod project_python;
+mod project_tasks;
 pub mod intelligence_lanjutan;
 mod inline_bridge;
 mod keadaan_sesi;
