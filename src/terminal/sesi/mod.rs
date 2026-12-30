@@ -176,9 +176,14 @@ pub struct WaifujahatSession {
     pengirim_penutupan: Option<Sender<SumberSesi>>,
     event_penutupan: OwnedHandle,
     pekerja_penutupan: Option<JoinHandle<Result<()>>>,
+    inline: Option<super::InlineBridge>,
 }
 
 pub type SesiTerminal = WaifujahatSession;
+
+fn inline_diaktifkan(profil: ProfilShell, pilihan: Option<&OsStr>) -> bool {
+    profil == ProfilShell::WindowsPowerShell && pilihan.is_none_or(|nilai| nilai == OsStr::new("1"))
+}
 
 impl WaifujahatSession {
     pub fn baru() -> Result<Self> {
@@ -204,13 +209,19 @@ impl WaifujahatSession {
                 perintah.env("CHERE_INVOKING", "1");
             }
         }
+        let pilihan_inline = std::env::var_os("WAIFUJAHAT_INLINE").or_else(||std::env::var_os("WAIFUJAHAT_INLINE_PREVIEW"));
+        let inline = if inline_diaktifkan(profil, pilihan_inline.as_deref()) { super::InlineBridge::start() } else { None };
         match profil {
             ProfilShell::WindowsPowerShell | ProfilShell::PowerShell7 => {
                 perintah.arg("-NoLogo");
                 perintah.arg("-NoProfile");
                 perintah.arg("-NoExit");
                 perintah.arg("-Command");
-                perintah.arg(include_str!("integrasi_powershell.ps1"));
+                if let Some(bridge) = &inline {
+                    perintah.env("WAIFUJAHAT_INLINE_PIPE", bridge.name());
+                    perintah.env("WAIFUJAHAT_INLINE_TOKEN", bridge.token());
+                    perintah.arg(format!("{}\n{}", include_str!("integrasi_powershell.ps1"), include_str!("inline_powershell.ps1")));
+                } else { perintah.arg(include_str!("integrasi_powershell.ps1")); }
             }
             ProfilShell::Cmd => {
                 perintah.arg("/D");
@@ -220,7 +231,10 @@ impl WaifujahatSession {
                 perintah.arg("-i");
             }
         }
-        Self::jalankan_dengan_opsi(JenisSesiTerminal::Lokal(profil), perintah, direktori_awal, warisi_kursor)
+        let mut sesi = Self::jalankan_dengan_opsi(JenisSesiTerminal::Lokal(profil), perintah, direktori_awal, warisi_kursor)?;
+        if let Some(bridge) = &inline { bridge.bind_pid(sesi.id_proses); }
+        sesi.inline = inline;
+        Ok(sesi)
     }
     pub fn baru_dengan_ssh(profil: &ProfilSsh) -> Result<Self> {
         Self::baru_dengan_opsi_ssh(profil, None)
@@ -322,6 +336,7 @@ impl WaifujahatSession {
             pengirim_penutupan: Some(pengirim_penutupan),
             event_penutupan,
             pekerja_penutupan: Some(pekerja_penutupan),
+            inline: None,
         })
     }
     fn direktori_awal_valid(direktori: &Path) -> bool {
@@ -388,6 +403,7 @@ impl WaifujahatSession {
         Ok(potret_proses()?.iter().any(|proses| proses.id_induk == self.id_proses))
     }
     pub fn mulai_penutupan(&mut self) -> Result<()> {
+        drop(self.inline.take());
         if let Some(sumber) = self.sumber.take() {
             sumber.berhenti.store(true, Ordering::Release);
             drop(self.pengirim_masukan.take());
@@ -465,7 +481,9 @@ impl WaifujahatSession {
             .context("Gagal mengubah ukuran WaifujahatPTY")?;
         Ok(())
     }
+    pub fn inline(&self) -> Option<&super::InlineBridge> { self.inline.as_ref() }
     pub fn pasang_sinyal_runtime(&self, pengirim: PengirimSinyalRuntime) -> bool {
+        if let Some(bridge) = &self.inline { bridge.signal(pengirim.clone()); }
         pasang_sinyal(&self.sinyal_peristiwa, pengirim)
     }
     pub fn try_ambil(&self) -> Option<PesanTerminal> {
@@ -483,6 +501,19 @@ impl Drop for WaifujahatSession {
 #[cfg(test)]
 mod pengujian_native {
     use super::*;
+    #[test]
+    fn inline_aktif_default_powershell_windows() { assert!(inline_diaktifkan(ProfilShell::WindowsPowerShell,None)); }
+    #[test]
+    fn inline_opt_out_dan_nilai_tidak_dikenal() {
+        assert!(inline_diaktifkan(ProfilShell::WindowsPowerShell,Some(OsStr::new("1"))));
+        for nilai in ["0","","unknown"] { assert!(!inline_diaktifkan(ProfilShell::WindowsPowerShell,Some(OsStr::new(nilai)))); }
+    }
+    #[test]
+    fn inline_tetap_tidak_aktif_shell_lain() {
+        for profil in [ProfilShell::PowerShell7,ProfilShell::Cmd,ProfilShell::GitBash] {
+            assert!(!inline_diaktifkan(profil,None) && !inline_diaktifkan(profil,Some(OsStr::new("1"))));
+        }
+    }
     fn jalankan_uji(skrip: &str, cwd: &Path) -> WaifujahatSession {
         let profil = ProfilShell::WindowsPowerShell;
         let mut perintah = WaifujahatPtyCommand::new(profil.lokasi_program().unwrap());

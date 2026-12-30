@@ -88,6 +88,13 @@ impl RuangSesi {
             JenisSesiTerminal::Ssh(_) => None,
         }
     }
+    pub(super) fn inline_diizinkan(&self) -> bool {
+        self.profil_lokal() == Some(ProfilShell::WindowsPowerShell) && self.sesi.as_ref().and_then(SesiTerminal::inline).is_some()
+            && self.mode_grid_aktif() && self.keadaan.integrasi_shell_aktif() && self.keadaan.siklus.siap() && !self.keadaan.motor.layar_alternatif_aktif()
+            && self.keadaan.motor.offset_riwayat() == 0 && self.keadaan.viewport_arsip.offset() == 0
+            && self.keadaan.nomor_navigasi_aktif().is_none() && self.keadaan.seleksi.rentang().is_none() && self.seleksi_arsip.rentang().is_none()
+            && !self.pencarian.terbuka && self.mouse_tui_ditekan.is_none() && self.shell_turunan.is_empty() && !self.penutupan_tab_diminta
+    }
     pub(super) fn mendukung_integrasi_shell(&self) -> bool {
         self.profil_lokal().is_some_and(ProfilShell::mendukung_integrasi_shell)
     }

@@ -18,6 +18,19 @@ mod buffer_keluaran;
 mod cache_viewport_arsip;
 mod distribusi_wsl;
 mod integrasi_shell;
+mod intelligence;
+mod intelligence_runtime;
+mod command_discovery;
+mod cmdlet_discovery;
+mod project_cmake;
+mod project_discovery;
+mod project_dotnet;
+mod project_json;
+mod project_node;
+mod project_python;
+mod project_tasks;
+pub mod intelligence_lanjutan;
+mod inline_bridge;
 mod keadaan_sesi;
 mod kepemilikan_tombol;
 mod keyboard_kitty;
@@ -56,6 +69,13 @@ pub use buffer_keluaran::BufferKeluaran;
 pub use cache_viewport_arsip::{CacheViewportArsip, PermintaanHalamanArsip};
 pub use distribusi_wsl::{deteksi_distribusi_wsl, urai_distribusi_wsl};
 pub use integrasi_shell::{ParserIntegrasiShell, PenandaShell};
+pub use intelligence::{
+    FaktaLingkunganIntelligence, JenisEdgeIntelligence, KonteksEdgeIntelligence, KonteksIntelligence, KonteksProyekIntelligence,
+    ModeInputIntelligence, RiwayatKatalogIntelligence, SaranEdgeIntelligence, SaranIntelligence, ShellIntelligence,
+    SaranKoreksiIntelligence, SaranMultibarisIntelligence, SnapshotIntelligence, SuntinganKoreksiIntelligence, WaifujahatIntelligence,
+};
+pub use inline_bridge::{InlineBridge, InlineView};
+pub use intelligence_runtime::{JenisSaranDrafIntelligence, SaranDrafIntelligence};
 pub use keadaan_sesi::KeadaanSesi;
 pub use kepemilikan_tombol::{KepemilikanTombol, StatusKepemilikanTombol};
 pub use keyboard_kitty::{
@@ -92,5 +112,7 @@ pub use susunan_panel::{ArahPanel, CabangPanel, SimpulPanel, SusunanPanel};
 pub use tombol::{PengubahTombol, TombolKhusus, TombolTerminal};
 pub use viewport_arsip::{RentangViewportArsip, ViewportArsip};
 
+#[cfg(test)]
+mod pengujian_aliran_arsip;
 pub mod antrean_pesan;
 pub use pengendali_aliran_arsip::{HasilLangkahAliran as HasilOutputArsip, PengendaliAliranArsip as PengendaliOutputArsip};
