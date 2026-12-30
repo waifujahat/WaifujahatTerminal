@@ -620,6 +620,12 @@ impl JendelaTerminal {
                 berubah = true;
             }
         }
+        for (_, ruang) in self.manajer.iter_sesi_mut() {
+            if let Some(bridge) = ruang.sesi.as_ref().and_then(waifujahat_terminal::terminal::SesiTerminal::inline) {
+                if !ruang.inline_diizinkan() { bridge.clear(); }
+                berubah |= bridge.changed();
+            }
+        }
         if lanjut {
             self.sinyal_runtime.beri_sinyal();
         }

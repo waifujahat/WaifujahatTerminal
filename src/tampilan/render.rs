@@ -138,6 +138,16 @@ impl RuangSesi {
 
 impl Render for JendelaTerminal {
     fn render(&mut self, jendela: &mut Window, konteks: &mut Context<Self>) -> impl IntoElement {
+        let inline_focus = jendela.is_window_active() && self.fokus.is_focused(jendela)
+            && !self.dialog_penutupan && !self.menu_pengaturan && !self.menu_bahasa
+            && self.menu_split.is_none() && self.menu_profil.is_none() && self.edit_nama_tab.is_none() && self.tarikan_panel.is_none();
+        let active = self.manajer.id_panel_aktif();
+        for (id, ruang) in self.manajer.iter_sesi_mut() {
+            if let Some(bridge) = ruang.sesi.as_ref().and_then(waifujahat_terminal::terminal::SesiTerminal::inline)
+                && (!inline_focus || Some(id) != active || !ruang.inline_diizinkan() || !ruang.mode_grid_aktif()) {
+                bridge.clear();
+            }
+        }
         let tema = crate::tema::PaletTema::dari_konteks(konteks);
         let warna_aksen = tema.warna(WARNA_AKSEN);
         let warna_border_kaca = tema.warna(WARNA_BORDER_KACA);
