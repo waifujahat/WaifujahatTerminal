@@ -4,7 +4,13 @@ This document tracks notable public source changes. It does not imply a distribu
 
 ## Unreleased
 
+## v0.2.0
+
 - Updated terminal features and documentation, including the settings interface and application localization.
+- Added community governance documents, contribution templates and security workflows.
+- Integrated maintenance updates for anyhow (1.0.105), toml (1.2.3+spec-1.1.0) and windows-sys (0.101.0).
+- Added the terminal demonstration and navigation link to the README.
+- Clarified private vulnerability reporting and scoped CodeQL write permission to the analysis job.
 
 ## v0.1.0
 
