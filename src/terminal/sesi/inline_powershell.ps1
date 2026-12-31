@@ -175,6 +175,13 @@ try {
     if ($keys.Count -gt 0) {
         Set-PSReadLineKeyHandler -Chord $keys -BriefDescription 'WaifujahatInlineSelfInsert' -ScriptBlock $insert
     }
+    foreach ($refKey in @('0','1','2','3','4','5','6','7','8','9','/','.','-')) {
+        $mapping=@($bound | Where-Object {$_.Key -ceq $refKey})
+        if ($mapping.Count -eq 0 -or ($mapping.Count -eq 1 -and $mapping[0].Function -eq 'SelfInsert')) {
+            try {Set-PSReadLineKeyHandler -Chord $refKey -BriefDescription 'WaifujahatInlineRefCharacter' -ScriptBlock $insert -ErrorAction Stop}
+            catch {}
+        }
+    }
     $colon=@($bound | Where-Object {$_.Key -ceq ':' -or $_.Key -ieq 'Shift+;'})
     if ($colon.Count -eq 0 -or ($colon.Count -eq 1 -and $colon[0].Function -eq 'SelfInsert')) {
         try {Set-PSReadLineKeyHandler -Chord ':' -BriefDescription 'WaifujahatInlineProjectColon' -ScriptBlock $insert -ErrorAction Stop}
