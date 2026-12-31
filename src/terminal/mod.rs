@@ -25,6 +25,7 @@ mod cmdlet_discovery;
 mod project_cmake;
 mod project_discovery;
 mod project_dotnet;
+mod project_git;
 mod project_json;
 mod project_node;
 mod project_python;

@@ -65,10 +65,10 @@ impl Gate {
         if input.prompt>self.project_prompt{self.project_prompt=input.prompt;self.project=None;}
         self.pending=None;self.presented=false;self.project_input=None;
         let mut offers:Vec<InlineOffer>=static_offers.into_iter().map(InlineOffer::from).collect();
-        if (matches!(input.text.split(' ').next(),Some("cmake"|"ctest"|"dotnet"|"npm"|"pnpm"|"yarn"|"bun"|"python"|"py"|"uv"|"poetry"|"pytest"|"make"|"gmake"|"mingw32-make"|"just"))
+        if (matches!(input.text.split(' ').next(),Some("git"|"cmake"|"ctest"|"dotnet"|"npm"|"pnpm"|"yarn"|"bun"|"python"|"py"|"uv"|"poetry"|"pytest"|"make"|"gmake"|"mingw32-make"|"just"))
             || !offers.iter().any(|o|o.replacement().is_some())) && let Some(project)=self.project_for(input.prompt){
             let project_offers=project.choices(input);
-            if !project_offers.is_empty() || project.owns_node_slot(input) || project.owns_task_slot(input){
+            if !project_offers.is_empty() || project.owns_node_slot(input) || project.owns_task_slot(input) || project.owns_git_slot(input){
                 offers=project_offers.into_iter().map(|text|InlineOffer{kind:Kind::Prediction,text}).collect();
                 if !offers.is_empty(){self.project_input=Some(ProjectInput{prompt:input.prompt,revision:input.revision,text:input.text.to_owned()});}
             }
@@ -319,6 +319,16 @@ mod tests{
         g.arm();g.update(Input{prompt:5,..input("just missing",6)});assert!(g.present().is_none());
         let i=Input{prompt:5,..input("make comp",7)};g.arm();g.update(i);g.present();assert!(g.authorize());
         assert!(g.publish_context(6,None));assert!(g.accept(i).is_none());
+    }
+    #[test]fn git_branch_explicit_tab_stale_guard(){
+        let mut g=Gate::new();g.publish_project(1);g.finish_project(1,project_discovery::git_fixture());
+        for (revision,text,want) in [(1,"git switch fea","git switch feature/terminal"),(2,"git branch --list re","git branch --list release-stable")]{
+            let i=input(text,revision);g.arm();g.update(i);assert_eq!(g.present().unwrap().offers[0].text,want);
+            assert!(g.authorize());assert_eq!(g.accept(i).as_deref(),Some(want));assert!(g.accept(i).is_none());
+        }
+        g.arm();g.update(input("git switch missing",3));assert!(g.present().is_none());g.arm();g.update(input("git switch main",4));assert!(g.present().is_none());
+        let i=input("git switch fea",5);g.arm();g.update(i);g.present();assert!(g.authorize());assert!(g.accept(Input{revision:6,..i}).is_none());
+        let i=Input{revision:6,..i};g.arm();g.update(i);g.present();assert!(g.authorize());assert!(g.publish_project(2));assert!(g.accept(i).is_none());
     }
     #[test]fn unified_context_stale_rejected(){
         let mut g=Gate::new();assert!(g.publish_context(1,Some(1)));assert!(g.finish_project(1,project_discovery::combined_fixture()));

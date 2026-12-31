@@ -7,7 +7,7 @@
 use std::{fs::{File,OpenOptions},io::Read,os::windows::fs::{MetadataExt,OpenOptionsExt},path::{Path,PathBuf}};
 use super::intelligence_lanjutan::{Context,Input,Project};
 use super::{FaktaLingkunganIntelligence,project_cmake::{self,CMakeProject},project_dotnet::{self,DotNetProject},
-    project_node::{self,NodeProject},project_python::{self,PythonProject},project_tasks::{self,TaskProject}};
+    project_git::{self,GitProject},project_node::{self,NodeProject},project_python::{self,PythonProject},project_tasks::{self,TaskProject}};
 
 pub(super) const MAX_BYTES:usize=65536;
 pub(super) const MAX_NAMES:usize=64;
@@ -111,17 +111,18 @@ fn local_parts(path:&str)->Option<(&str,Vec<&str>)>{
     if parts.iter().any(|s|s.is_empty() || s.ends_with(['.',' ']) || s.bytes().any(|b|b<32 || b==127 || b"<>:\"/|?*".contains(&b))){return None;}
     Some((&path[..3],parts))
 }
-fn open_dir(path:&PathBuf)->Option<File>{
+pub(super) fn open_dir(path:&Path)->Option<File>{
     let file=OpenOptions::new().access_mode(0).share_mode(1).custom_flags(0x02200000).open(path).ok()?;
     let meta=file.metadata().ok()?;
     (meta.is_dir() && meta.file_attributes()&0x400==0).then_some(file)
 }
-pub(super) fn read_manifest(path:&Path)->Option<Vec<u8>>{
+pub(super) fn read_manifest(path:&Path)->Option<Vec<u8>>{read_metadata(path,MAX_BYTES)}
+pub(super) fn read_metadata(path:&Path,limit:usize)->Option<Vec<u8>>{
     let file=OpenOptions::new().read(true).share_mode(1).custom_flags(0x00200000).open(path).ok()?;
     let meta=file.metadata().ok()?;
-    if !meta.is_file() || meta.file_attributes()&0x400!=0 || meta.len()>MAX_BYTES as u64{return None;}
-    let mut bytes=Vec::new();file.take((MAX_BYTES+1) as u64).read_to_end(&mut bytes).ok()?;
-    (bytes.len()<=MAX_BYTES).then_some(bytes)
+    if !meta.is_file() || meta.file_attributes()&0x400!=0 || meta.len()>limit as u64{return None;}
+    let mut bytes=Vec::new();file.take((limit+1) as u64).read_to_end(&mut bytes).ok()?;
+    (bytes.len()<=limit).then_some(bytes)
 }
 fn read_workspace_member(root:&Path,member:&str)->Option<Vec<u8>>{
     if !member_path(member){return None;}
@@ -132,7 +133,7 @@ fn read_workspace_member(root:&Path,member:&str)->Option<Vec<u8>>{
 }
 #[derive(Default)]
 pub(super) struct ProjectSnapshot {
-    cargo:Option<CargoProject>,cmake:Option<CMakeProject>,dotnet:Option<DotNetProject>,node:Option<NodeProject>,python:Option<PythonProject>,tasks:Option<TaskProject>
+    cargo:Option<CargoProject>,cmake:Option<CMakeProject>,dotnet:Option<DotNetProject>,node:Option<NodeProject>,python:Option<PythonProject>,tasks:Option<TaskProject>,git:Option<GitProject>
 }
 impl From<CargoProject> for ProjectSnapshot {
     fn from(cargo:CargoProject)->Self{Self{cargo:Some(cargo),..Self::default()}}
@@ -140,6 +141,10 @@ impl From<CargoProject> for ProjectSnapshot {
 impl ProjectSnapshot {
     pub(super) fn context(&self,text:&str)->Context{
         match text.split(' ').next().unwrap_or(""){
+            "git"=>if self.git.is_some(){
+                Context{project:if self.cargo.is_some(){Project::RustGit}else{Project::Git},git:FaktaLingkunganIntelligence::AdaTerverifikasi,
+                    cargo:if self.cargo.is_some(){FaktaLingkunganIntelligence::AdaTerverifikasi}else{FaktaLingkunganIntelligence::TidakDiketahui}}
+            }else{Context::default()},
             "cmake"|"ctest"=>if self.cmake.is_some(){Context{project:Project::CMake,..Context::default()}}else{Context::default()},
             "dotnet"=>if self.dotnet.is_some(){Context{project:Project::DotNet,..Context::default()}}else{Context::default()},
             "npm"|"pnpm"|"yarn"|"bun"=>if self.node.is_some(){Context{project:Project::NodeJs,..Context::default()}}else{Context::default()},
@@ -150,6 +155,7 @@ impl ProjectSnapshot {
     }
     pub(super) fn choices(&self,input:Input<'_>)->Vec<String>{
         match input.text.split(' ').next().unwrap_or(""){
+            "git"=>self.git.as_ref().map(|p|p.choices(input)).unwrap_or_default(),
             "cargo"=>self.cargo.as_ref().map(|p|p.choices(input)).unwrap_or_default(),
             "cmake"|"ctest"=>self.cmake.as_ref().map(|p|p.choices(input)).unwrap_or_default(),
             "dotnet"=>self.dotnet.as_ref().map(|p|p.choices(input)).unwrap_or_default(),
@@ -160,6 +166,7 @@ impl ProjectSnapshot {
         }
     }
     pub(super) fn owns_node_slot(&self,input:Input<'_>)->bool{self.node.is_some() && project_node::slot(input).is_some()}
+    pub(super) fn owns_git_slot(&self,input:Input<'_>)->bool{self.git.is_some() && project_git::slot(input).is_some()}
     pub(super) fn owns_task_slot(&self,input:Input<'_>)->bool{self.tasks.as_ref().is_some_and(|p|p.owns_slot(input))}
 }
 pub(super) fn discover(path:&str)->Option<ProjectSnapshot>{
@@ -178,9 +185,10 @@ pub(super) fn discover(path:&str)->Option<ProjectSnapshot>{
     let node=read_manifest(&current.join("package.json")).and_then(|data|project_node::parse(&data));
     let python=read_manifest(&current.join("pyproject.toml")).and_then(|data|project_python::parse(&data));
     let tasks=project_tasks::discover(&current);
+    let git=project_git::discover(&current);
     drop(guards);
-    (cargo.is_some() || cmake.is_some() || dotnet.is_some() || node.is_some() || python.is_some() || tasks.is_some())
-        .then_some(ProjectSnapshot{cargo,cmake,dotnet,node,python,tasks})
+    (cargo.is_some() || cmake.is_some() || dotnet.is_some() || node.is_some() || python.is_some() || tasks.is_some() || git.is_some())
+        .then_some(ProjectSnapshot{cargo,cmake,dotnet,node,python,tasks,git})
 }
 impl CargoProject {
     pub(super) fn context(&self)->Context{Context{project:Project::Rust,cargo:FaktaLingkunganIntelligence::AdaTerverifikasi,..Context::default()}}
@@ -216,8 +224,10 @@ pub(super) fn combined_fixture()->ProjectSnapshot{
     let dotnet=project_dotnet::test_fixture();
     let node=project_node::parse(br#"{"name":"fixture","scripts":{"deploy":"never run","build:preview":"never run","lint-local":"never run"}}"#);
     let python=project_python::parse(b"[project]\nname='fixture'\n[project.scripts]\ninspect-local='fixture.cli:main'\n[tool.pytest.ini_options]\ntestpaths=['integration_tests']\n");
-    ProjectSnapshot{cargo,cmake,dotnet:Some(dotnet),node,python,tasks:Some(project_tasks::test_fixture())}
+    ProjectSnapshot{cargo,cmake,dotnet:Some(dotnet),node,python,tasks:Some(project_tasks::test_fixture()),git:None}
 }
+#[cfg(test)]
+pub(super) fn git_fixture()->ProjectSnapshot{ProjectSnapshot{git:Some(project_git::test_fixture()),..ProjectSnapshot::default()}}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -368,6 +378,13 @@ mod tests{
         }
         assert!(s.owns_task_slot(input("make missing")));assert!(s.choices(input("make missing")).is_empty());
         assert!(!s.owns_task_slot(input("make --help")));assert!(!ProjectSnapshot::default().owns_task_slot(input("just syn")));
+    }
+    #[test]fn git_branch_project_routing(){
+        let mut s=git_fixture();assert_eq!(s.context("git switch fea").project,Project::Git);assert_eq!(s.context("git status").git,FaktaLingkunganIntelligence::AdaTerverifikasi);
+        assert_eq!(s.choices(input("git switch fea")),["git switch feature/terminal"]);assert!(s.owns_git_slot(input("git switch missing")));
+        assert!(s.choices(input("git switch missing")).is_empty());assert!(!s.owns_git_slot(input("git switch --help")));assert!(!ProjectSnapshot::default().owns_git_slot(input("git switch fea")));
+        s.cargo=Some(fixture());assert_eq!(s.context("git status").project,Project::RustGit);assert_eq!(s.context("cargo check").project,Project::Rust);
+        assert_eq!(s.choices(input("cargo check --features fa")),["cargo check --features fast"]);
     }
     #[test]fn unified_context_and_routing(){
         let s=combined_fixture();
