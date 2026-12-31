@@ -1,8 +1,8 @@
 /*
  * Waifujahat Terminal
  * Author : waifujahat
- * Module : Terminal / Local Git branch discovery
- * Purpose : Reads bounded local branch references without invoking Git or executing repository content.
+ * Module : Terminal / Local Git reference discovery
+ * Purpose : Reads bounded local branch and tag references without invoking Git or executing repository content.
  */
 use std::{fs,io::ErrorKind,path::Path};
 use super::{intelligence_lanjutan::Input,project_discovery::{names_with,open_dir,read_manifest,read_metadata,safe_name}};
@@ -13,7 +13,7 @@ const MAX_BRANCH_BYTES:usize=128;
 const MAX_ENTRIES:usize=128;
 
 #[derive(Debug,PartialEq,Eq)]
-pub(super) struct GitProject {branches:Vec<String>}
+pub(super) struct GitProject {branches:Vec<String>,tags:Vec<String>}
 fn component(s:&str)->bool{
     if !safe_name(s) || s.ends_with('.') || s.to_ascii_lowercase().ends_with(".lock"){return false;}
     let base=s.split('.').next().unwrap_or("").to_ascii_uppercase();
@@ -43,15 +43,15 @@ fn valid_head(bytes:&[u8])->bool{
 fn missing(path:&Path)->Option<bool>{
     match fs::symlink_metadata(path){Ok(_)=>Some(false),Err(e) if e.kind()==ErrorKind::NotFound=>Some(true),Err(_)=>None}
 }
-fn packed(bytes:&[u8],branches:&mut Vec<String>)->Option<()>{
+fn packed(bytes:&[u8],namespace:&str,names:&mut Vec<String>)->Option<()>{
     let content=std::str::from_utf8(bytes).ok()?;
     for row in content.lines(){
         if row.starts_with('#'){continue;}
         if let Some(peeled)=row.strip_prefix('^'){if !oid(peeled){return None;}continue;}
         let (hash,name)=row.split_once(' ')?;
         if !oid(hash) || !name.starts_with("refs/") || name.bytes().any(|b|b<=32 || b==127){return None;}
-        if let Some(name)=name.strip_prefix("refs/heads/") && branch_name(name){branches.push(name.to_owned());}
-        if branches.len()>MAX_ENTRIES{return None;}
+        if let Some(name)=name.strip_prefix(namespace) && branch_name(name){names.push(name.to_owned());}
+        if names.len()>MAX_ENTRIES{return None;}
     }
     Some(())
 }
@@ -75,34 +75,51 @@ fn loose(path:&Path,prefix:&str,depth:usize,budget:&mut usize,branches:&mut Vec<
     }
     Some(())
 }
+fn discover_refs(refs:&Path,namespace:&str,packed_refs:Option<&[u8]>)->Option<Vec<String>>{
+    let mut names=Vec::new();
+    if let Some(bytes)=packed_refs{packed(bytes,namespace,&mut names)?;}
+    let directory=refs.join(namespace.strip_prefix("refs/")?.strip_suffix('/')?);
+    let mut budget=MAX_ENTRIES;
+    if !missing(&directory)?{loose(&directory,"",1,&mut budget,&mut names)?;}
+    Some(names_with(names.iter().map(String::as_str),branch_name))
+}
 pub(super) fn discover(root:&Path)->Option<GitProject>{
     let git=root.join(".git");let _git=open_dir(&git)?;
     if !missing(&git.join("commondir"))? || !valid_head(&read_metadata(&git.join("HEAD"),MAX_REF_BYTES)?){return None;}
     let _objects=open_dir(&git.join("objects"))?;
     let refs=git.join("refs");let _refs=open_dir(&refs)?;
-    let mut branches=Vec::new();let file=git.join("packed-refs");
-    if !missing(&file)?{packed(&read_manifest(&file)?,&mut branches)?;}
-    let mut budget=MAX_ENTRIES;
-    let heads=refs.join("heads");
-    if !missing(&heads)?{loose(&heads,"",1,&mut budget,&mut branches)?;}
-    Some(GitProject{branches:names_with(branches.iter().map(String::as_str),branch_name)})
+    let file=git.join("packed-refs");
+    let packed_refs=if missing(&file)?{None}else{Some(read_manifest(&file)?)};
+    let branches=discover_refs(&refs,"refs/heads/",packed_refs.as_deref())?;
+    let tags=discover_refs(&refs,"refs/tags/",packed_refs.as_deref()).unwrap_or_default();
+    Some(GitProject{branches,tags})
 }
 pub(super) fn slot<'a>(input:Input<'a>)->Option<(&'a str,&'a str)>{
     if input.selected || input.cursor!=input.text.len() || input.text.len()>256{return None;}
     let (base,prefix)=input.text.rsplit_once(' ')?;
-    if !matches!(base,"git switch"|"git branch --list") || !branch_prefix(prefix){return None;}
-    Some((base,prefix))
+    let name=match base{
+        "git switch"|"git branch --list"|"git tag --list"=>prefix,
+        "git show"=>prefix.strip_prefix("refs/tags/")?,
+        _=>return None
+    };
+    branch_prefix(name).then_some((base,prefix))
 }
 impl GitProject {
     pub(super) fn choices(&self,input:Input<'_>)->Vec<String>{
         let Some((base,prefix))=slot(input)else{return Vec::new();};
-        self.branches.iter().filter(|name|name.starts_with(prefix) && name.len()>prefix.len()).take(8)
-            .map(|name|format!("{base} {name}")).collect()
+        let (names,namespace,prefix)=match base{
+            "git tag --list"=>(&self.tags,"",prefix),
+            "git show"=>(&self.tags,"refs/tags/",prefix.strip_prefix("refs/tags/").unwrap_or(prefix)),
+            _=>(&self.branches,"",prefix)
+        };
+        names.iter().filter(|name|name.starts_with(prefix) && name.len()>prefix.len()).take(8)
+            .map(|name|format!("{base} {namespace}{name}")).collect()
     }
 }
 #[cfg(test)]
 pub(super) fn test_fixture()->GitProject{
-    GitProject{branches:vec!["feature/terminal".into(),"main".into(),"release-stable".into()]}
+    GitProject{branches:vec!["feature/terminal".into(),"main".into(),"release-stable".into()],
+        tags:vec!["release/2027.1".into(),"v0.2.0".into(),"v1.0.0".into()]}
 }
 #[cfg(test)]
 mod tests{
@@ -121,6 +138,7 @@ mod tests{
         }
         fn put(&self,name:&str,value:&str){let p=self.0.join(name);fs::create_dir_all(p.parent().unwrap()).unwrap();fs::write(p,value).unwrap();}
         fn branch(&self,name:&str){self.put(&format!(".git/refs/heads/{name}"),&format!("{OID}\n"));}
+        fn tag(&self,name:&str){self.put(&format!(".git/refs/tags/{name}"),&format!("{OID}\n"));}
     }
     impl Drop for Fixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
     #[test]fn git_branch_loose_nested_and_packed(){
@@ -167,5 +185,58 @@ mod tests{
         f.put(".git/packed-refs",&format!("{OID} refs/heads/Fix\n{OID} refs/heads/fix\n{OID} refs/heads/main\n"));assert_eq!(discover(&f.0).unwrap().branches,["main"]);
         fs::remove_dir_all(f.0.join(".git/refs/heads")).unwrap();assert_eq!(discover(&f.0).unwrap().branches,["main"]);
         fs::remove_dir_all(f.0.join(".git")).unwrap();f.put(".git","gitdir: elsewhere\n");assert!(discover(&f.0).is_none());
+    }
+    #[test]fn git_tag_loose_packed_and_namespaces(){
+        let f=Fixture::new();f.branch("release-only");f.tag("v0.2.0");f.tag("release/2027.1");
+        f.put(".git/packed-refs",&format!("# pack-refs with: peeled fully-peeled sorted\n{OID} refs/heads/v-branch\n{OID} refs/remotes/origin/v-remote\n{OID} refs/tags/v0.2.0\n{OID} refs/tags/v1.0.0\n^{OID}\n{OID} refs/tags/stable/latest\n"));
+        let p=discover(&f.0).unwrap();assert_eq!(p.tags,["release/2027.1","stable/latest","v0.2.0","v1.0.0"]);
+        assert_eq!(p.choices(input("git tag --list v0")),["git tag --list v0.2.0"]);
+        assert_eq!(p.choices(input("git show refs/tags/v1")),["git show refs/tags/v1.0.0"]);
+        assert_eq!(p.choices(input("git tag --list release/")),["git tag --list release/2027.1"]);
+        assert!(p.choices(input("git switch v0")).is_empty());assert!(p.choices(input("git tag --list v-")).is_empty());
+        assert_eq!(p.choices(input("git switch release-")),["git switch release-only"]);
+    }
+    #[test]fn git_tag_grammar_and_cursor(){
+        let p=test_fixture();
+        for text in ["git tag v0","git tag -d v0","git tag -a v0","git tag -s v0","git push origin v0","git checkout v0",
+            "git show v0","git show -- refs/tags/v0","git show refs/tags/","git tag --list ","git tag --list v0.2.0",
+            "git tag --list -v","git tag --list v*","git tag --list v0;","git tag --list ../v0","git  tag --list v0","git tag --list v0 ","Git tag --list v0",
+            "git show refs/tags/../v0","git show refs/tags/v0^","git show refs/tags/v0~1","git show refs/tags/v0:file","git show refs/tags/v0 -- stat",
+            "git tag --list v0\n","git tag --list release//","git tag --list release/2027.1"]{assert!(p.choices(input(text)).is_empty(),"{text}");}
+        let i=input("git tag --list v0");assert!(p.choices(Input{selected:true,..i}).is_empty());assert!(p.choices(Input{cursor:1,..i}).is_empty());
+        assert_eq!(p.choices(i),["git tag --list v0.2.0"]);
+    }
+    #[test]fn git_tag_bad_loose_metadata_preserves_branches(){
+        let f=Fixture::new();f.branch("feature/core");f.tag("v-good");
+        f.put(".git/refs/tags/v-bad","ref: refs/tags/v-good\n");
+        let p=discover(&f.0).unwrap();assert!(p.tags.is_empty());assert_eq!(p.branches,["feature/core"]);
+        fs::remove_file(f.0.join(".git/refs/tags/v-bad")).unwrap();
+        f.put(".git/refs/tags/v-bad",&"a".repeat(MAX_REF_BYTES+1));
+        let p=discover(&f.0).unwrap();assert!(p.tags.is_empty());assert_eq!(p.branches,["feature/core"]);
+        fs::remove_file(f.0.join(".git/refs/tags/v-bad")).unwrap();assert_eq!(discover(&f.0).unwrap().tags,["v-good"]);
+    }
+    #[test]fn git_tag_bounds_collisions_and_order(){
+        let f=Fixture::new();f.branch("main");
+        let rows=(0..12).rev().map(|i|format!("{OID} refs/tags/v{i:02}\n")).collect::<String>();
+        f.put(".git/packed-refs",&format!("{rows}{OID} refs/tags/Fix\n{OID} refs/tags/fix\n{OID} refs/tags/v00\n"));
+        let p=discover(&f.0).unwrap();assert_eq!(p.tags.len(),12);assert!(!p.tags.iter().any(|s|s.eq_ignore_ascii_case("fix")));
+        assert_eq!(p.choices(input("git tag --list v")),["git tag --list v00","git tag --list v01","git tag --list v02","git tag --list v03",
+            "git tag --list v04","git tag --list v05","git tag --list v06","git tag --list v07"]);
+        f.put(".git/packed-refs",&(0..=MAX_ENTRIES).map(|i|format!("{OID} refs/tags/v{i:03}\n")).collect::<String>());
+        let p=discover(&f.0).unwrap();assert!(p.tags.is_empty());assert_eq!(p.branches,["main"]);
+        f.put(".git/packed-refs",&(0..65).map(|i|format!("{OID} refs/tags/v{i:03}\n")).collect::<String>());
+        assert!(discover(&f.0).unwrap().tags.is_empty());
+    }
+    #[test]fn git_tag_loose_budget_and_depth(){
+        let f=Fixture::new();f.branch("main");f.tag("release/core/v1");f.tag("release/core/deep/ignored");
+        assert_eq!(discover(&f.0).unwrap().tags,["release/core/v1"]);
+        for i in 0..=MAX_ENTRIES{f.tag(&format!("tag{i:03}"));}
+        let p=discover(&f.0).unwrap();assert!(p.tags.is_empty());assert_eq!(p.branches,["main"]);
+    }
+    #[test]fn git_tag_invalid_packed_and_empty(){
+        let f=Fixture::new();f.branch("main");assert!(discover(&f.0).unwrap().tags.is_empty());
+        f.put(".git/packed-refs",&format!("{OID} refs/tags/v-ok\n^invalid\n"));assert!(discover(&f.0).is_none());
+        f.put(".git/packed-refs",&format!("{OID} refs/tags/v-ok\n{OID} refs/tags/bad;cmd\n{OID} refs/tags/a.lock\n{OID} refs/tags/NUL\n{OID} refs/tags/a/../b\n"));
+        assert_eq!(discover(&f.0).unwrap().tags,["v-ok"]);
     }
 }

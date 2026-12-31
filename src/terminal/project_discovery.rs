@@ -386,6 +386,15 @@ mod tests{
         s.cargo=Some(fixture());assert_eq!(s.context("git status").project,Project::RustGit);assert_eq!(s.context("cargo check").project,Project::Rust);
         assert_eq!(s.choices(input("cargo check --features fa")),["cargo check --features fast"]);
     }
+    #[test]fn git_tag_project_routing(){
+        let mut s=git_fixture();
+        assert_eq!(s.choices(input("git tag --list v0")),["git tag --list v0.2.0"]);
+        assert_eq!(s.choices(input("git show refs/tags/release/")),["git show refs/tags/release/2027.1"]);
+        assert!(s.owns_git_slot(input("git tag --list missing")));assert!(s.choices(input("git tag --list missing")).is_empty());
+        assert!(!s.owns_git_slot(input("git tag -d v0")));assert!(!ProjectSnapshot::default().owns_git_slot(input("git tag --list v0")));
+        s.cargo=Some(fixture());assert_eq!(s.context("git tag --list v0").project,Project::RustGit);
+        assert_eq!(s.choices(input("git switch fea")),["git switch feature/terminal"]);
+    }
     #[test]fn unified_context_and_routing(){
         let s=combined_fixture();
         for (text,want,project) in [("cargo check --features fa","cargo check --features fast",Project::Rust),
