@@ -341,6 +341,18 @@ mod tests{
         let i=input("git tag --list v0",5);g.arm();g.update(i);g.present();assert!(g.authorize());assert!(g.accept(Input{revision:6,..i}).is_none());
         let i=Input{revision:6,..i};g.arm();g.update(i);g.present();assert!(g.authorize());assert!(g.publish_project(2));assert!(g.accept(i).is_none());
     }
+    #[test]fn git_remote_explicit_tab_stale_guard(){
+        let mut g=Gate::new();g.publish_project(1);g.finish_project(1,project_discovery::git_fixture());
+        for (revision,text,want) in [(1,"git branch -r --list origin/ma","git branch -r --list origin/main"),
+            (2,"git show refs/remotes/origin/feature-2","git show refs/remotes/origin/feature-2027")]{
+            let i=input(text,revision);g.arm();g.update(i);assert_eq!(g.present().unwrap().offers[0].text,want);
+            assert!(g.authorize());assert_eq!(g.accept(i).as_deref(),Some(want));assert!(g.accept(i).is_none());
+        }
+        g.arm();g.update(input("git branch -r --list origin/missing",3));assert!(g.present().is_none());
+        g.arm();g.update(input("git show refs/remotes/origin/main",4));assert!(g.present().is_none());
+        let i=input("git show refs/remotes/origin/ma",5);g.arm();g.update(i);g.present();assert!(g.authorize());assert!(g.accept(Input{revision:6,..i}).is_none());
+        let i=Input{revision:6,..i};g.arm();g.update(i);g.present();assert!(g.authorize());assert!(g.publish_project(2));assert!(g.accept(i).is_none());
+    }
     #[test]fn unified_context_stale_rejected(){
         let mut g=Gate::new();assert!(g.publish_context(1,Some(1)));assert!(g.finish_project(1,project_discovery::combined_fixture()));
         let i=input("dotnet build De",1);g.arm();g.update(i);g.present();assert!(g.authorize());assert!(g.publish_context(2,None));assert!(g.accept(i).is_none());assert!(!g.finish_project(1,project_discovery::combined_fixture()));

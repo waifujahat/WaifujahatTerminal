@@ -2,7 +2,7 @@
  * Waifujahat Terminal
  * Author : waifujahat
  * Module : Terminal / Local Git reference discovery
- * Purpose : Reads bounded local branch and tag references without invoking Git or executing repository content.
+ * Purpose : Reads bounded local branch, tag and remote-tracking references without invoking Git or executing repository content.
  */
 use std::{fs,io::ErrorKind,path::Path};
 use super::{intelligence_lanjutan::Input,project_discovery::{names_with,open_dir,read_manifest,read_metadata,safe_name}};
@@ -13,7 +13,7 @@ const MAX_BRANCH_BYTES:usize=128;
 const MAX_ENTRIES:usize=128;
 
 #[derive(Debug,PartialEq,Eq)]
-pub(super) struct GitProject {branches:Vec<String>,tags:Vec<String>}
+pub(super) struct GitProject {branches:Vec<String>,tags:Vec<String>,remotes:Vec<String>}
 fn component(s:&str)->bool{
     if !safe_name(s) || s.ends_with('.') || s.to_ascii_lowercase().ends_with(".lock"){return false;}
     let base=s.split('.').next().unwrap_or("").to_ascii_uppercase();
@@ -24,6 +24,9 @@ fn branch_name(s:&str)->bool{
     !s.is_empty() && s.len()<=MAX_BRANCH_BYTES && s.split('/').count()<=MAX_BRANCH_DEPTH
         && s.split('/').all(component)
         && !matches!(s.to_ascii_uppercase().as_str(),"HEAD"|"FETCH_HEAD"|"ORIG_HEAD"|"MERGE_HEAD"|"CHERRY_PICK_HEAD"|"REVERT_HEAD"|"BISECT_HEAD"|"AUTO_MERGE")
+}
+fn remote_name(s:&str)->bool{
+    branch_name(s) && s.split_once('/').is_some_and(|(_,branch)|branch_name(branch))
 }
 fn branch_prefix(s:&str)->bool{
     if let Some(parent)=s.strip_suffix('/'){
@@ -43,30 +46,31 @@ fn valid_head(bytes:&[u8])->bool{
 fn missing(path:&Path)->Option<bool>{
     match fs::symlink_metadata(path){Ok(_)=>Some(false),Err(e) if e.kind()==ErrorKind::NotFound=>Some(true),Err(_)=>None}
 }
-fn packed(bytes:&[u8],namespace:&str,names:&mut Vec<String>)->Option<()>{
+fn packed(bytes:&[u8],namespace:&str,valid:fn(&str)->bool,names:&mut Vec<String>)->Option<()>{
     let content=std::str::from_utf8(bytes).ok()?;
     for row in content.lines(){
         if row.starts_with('#'){continue;}
         if let Some(peeled)=row.strip_prefix('^'){if !oid(peeled){return None;}continue;}
         let (hash,name)=row.split_once(' ')?;
         if !oid(hash) || !name.starts_with("refs/") || name.bytes().any(|b|b<=32 || b==127){return None;}
-        if let Some(name)=name.strip_prefix(namespace) && branch_name(name){names.push(name.to_owned());}
+        if let Some(name)=name.strip_prefix(namespace) && valid(name){names.push(name.to_owned());}
         if names.len()>MAX_ENTRIES{return None;}
     }
     Some(())
 }
-fn loose(path:&Path,prefix:&str,depth:usize,budget:&mut usize,branches:&mut Vec<String>)->Option<()>{
+fn loose(path:&Path,prefix:&str,depth:usize,budget:&mut usize,branches:&mut Vec<String>,remote:bool)->Option<()>{
     let _guard=open_dir(path)?;
     for entry in fs::read_dir(path).ok()?{
         *budget=(*budget).checked_sub(1)?;
         let entry=entry.ok()?;let name=entry.file_name();let Some(name)=name.to_str()else{continue;};
-        if !component(name){continue;}
+        if !component(name) || (remote && depth==2 && name.eq_ignore_ascii_case("HEAD")){continue;}
         let branch=format!("{prefix}{name}");
         if !branch_name(&branch){continue;}
         let kind=entry.file_type().ok()?;
         if kind.is_dir(){
-            if depth<MAX_BRANCH_DEPTH{loose(&entry.path(),&format!("{branch}/"),depth+1,budget,branches)?;}
+            if depth<MAX_BRANCH_DEPTH{loose(&entry.path(),&format!("{branch}/"),depth+1,budget,branches,remote)?;}
         }else if kind.is_file(){
+            if remote && !remote_name(&branch){continue;}
             let bytes=read_metadata(&entry.path(),MAX_REF_BYTES)?;
             if !line(&bytes).is_some_and(oid){return None;}
             branches.push(branch);
@@ -76,12 +80,13 @@ fn loose(path:&Path,prefix:&str,depth:usize,budget:&mut usize,branches:&mut Vec<
     Some(())
 }
 fn discover_refs(refs:&Path,namespace:&str,packed_refs:Option<&[u8]>)->Option<Vec<String>>{
-    let mut names=Vec::new();
-    if let Some(bytes)=packed_refs{packed(bytes,namespace,&mut names)?;}
+    let mut names=Vec::new();let remote=namespace=="refs/remotes/";
+    let valid:fn(&str)->bool=if remote{remote_name}else{branch_name};
+    if let Some(bytes)=packed_refs{packed(bytes,namespace,valid,&mut names)?;}
     let directory=refs.join(namespace.strip_prefix("refs/")?.strip_suffix('/')?);
     let mut budget=MAX_ENTRIES;
-    if !missing(&directory)?{loose(&directory,"",1,&mut budget,&mut names)?;}
-    Some(names_with(names.iter().map(String::as_str),branch_name))
+    if !missing(&directory)?{loose(&directory,"",1,&mut budget,&mut names,remote)?;}
+    Some(names_with(names.iter().map(String::as_str),valid))
 }
 pub(super) fn discover(root:&Path)->Option<GitProject>{
     let git=root.join(".git");let _git=open_dir(&git)?;
@@ -92,14 +97,15 @@ pub(super) fn discover(root:&Path)->Option<GitProject>{
     let packed_refs=if missing(&file)?{None}else{Some(read_manifest(&file)?)};
     let branches=discover_refs(&refs,"refs/heads/",packed_refs.as_deref())?;
     let tags=discover_refs(&refs,"refs/tags/",packed_refs.as_deref()).unwrap_or_default();
-    Some(GitProject{branches,tags})
+    let remotes=discover_refs(&refs,"refs/remotes/",packed_refs.as_deref()).unwrap_or_default();
+    Some(GitProject{branches,tags,remotes})
 }
 pub(super) fn slot<'a>(input:Input<'a>)->Option<(&'a str,&'a str)>{
     if input.selected || input.cursor!=input.text.len() || input.text.len()>256{return None;}
     let (base,prefix)=input.text.rsplit_once(' ')?;
     let name=match base{
-        "git switch"|"git branch --list"|"git tag --list"=>prefix,
-        "git show"=>prefix.strip_prefix("refs/tags/")?,
+        "git switch"|"git branch --list"|"git tag --list"|"git branch --remotes --list"|"git branch -r --list"=>prefix,
+        "git show"=>prefix.strip_prefix("refs/tags/").or_else(||prefix.strip_prefix("refs/remotes/"))?,
         _=>return None
     };
     branch_prefix(name).then_some((base,prefix))
@@ -109,6 +115,8 @@ impl GitProject {
         let Some((base,prefix))=slot(input)else{return Vec::new();};
         let (names,namespace,prefix)=match base{
             "git tag --list"=>(&self.tags,"",prefix),
+            "git branch --remotes --list"|"git branch -r --list"=>(&self.remotes,"",prefix),
+            "git show" if prefix.starts_with("refs/remotes/")=>(&self.remotes,"refs/remotes/",prefix.strip_prefix("refs/remotes/").unwrap_or(prefix)),
             "git show"=>(&self.tags,"refs/tags/",prefix.strip_prefix("refs/tags/").unwrap_or(prefix)),
             _=>(&self.branches,"",prefix)
         };
@@ -119,7 +127,8 @@ impl GitProject {
 #[cfg(test)]
 pub(super) fn test_fixture()->GitProject{
     GitProject{branches:vec!["feature/terminal".into(),"main".into(),"release-stable".into()],
-        tags:vec!["release/2027.1".into(),"v0.2.0".into(),"v1.0.0".into()]}
+        tags:vec!["release/2027.1".into(),"v0.2.0".into(),"v1.0.0".into()],
+        remotes:vec!["origin/feature-2027".into(),"origin/main".into(),"upstream/release/2027.1".into()]}
 }
 #[cfg(test)]
 mod tests{
@@ -139,6 +148,7 @@ mod tests{
         fn put(&self,name:&str,value:&str){let p=self.0.join(name);fs::create_dir_all(p.parent().unwrap()).unwrap();fs::write(p,value).unwrap();}
         fn branch(&self,name:&str){self.put(&format!(".git/refs/heads/{name}"),&format!("{OID}\n"));}
         fn tag(&self,name:&str){self.put(&format!(".git/refs/tags/{name}"),&format!("{OID}\n"));}
+        fn remote(&self,name:&str){self.put(&format!(".git/refs/remotes/{name}"),&format!("{OID}\n"));}
     }
     impl Drop for Fixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
     #[test]fn git_branch_loose_nested_and_packed(){
@@ -238,5 +248,58 @@ mod tests{
         f.put(".git/packed-refs",&format!("{OID} refs/tags/v-ok\n^invalid\n"));assert!(discover(&f.0).is_none());
         f.put(".git/packed-refs",&format!("{OID} refs/tags/v-ok\n{OID} refs/tags/bad;cmd\n{OID} refs/tags/a.lock\n{OID} refs/tags/NUL\n{OID} refs/tags/a/../b\n"));
         assert_eq!(discover(&f.0).unwrap().tags,["v-ok"]);
+    }
+    #[test]fn git_remote_loose_packed_namespace_and_head_alias(){
+        let f=Fixture::new();f.branch("main");f.tag("v1");f.remote("origin/main");f.remote("origin/feature-2027");
+        f.put(".git/refs/remotes/origin/HEAD","ref: refs/remotes/origin/main\n");
+        f.put(".git/packed-refs",&format!("# pack-refs with: sorted\n{OID} refs/remotes/origin/main\n{OID} refs/remotes/upstream/release/2027.1\n{OID} refs/remotes/origin/HEAD\n{OID} refs/heads/origin/local-only\n{OID} refs/tags/origin/tag-only\n"));
+        let p=discover(&f.0).unwrap();assert_eq!(p.remotes,["origin/feature-2027","origin/main","upstream/release/2027.1"]);
+        assert_eq!(p.choices(input("git branch --remotes --list origin/ma")),["git branch --remotes --list origin/main"]);
+        assert_eq!(p.choices(input("git branch -r --list upstream/release/")),["git branch -r --list upstream/release/2027.1"]);
+        assert_eq!(p.choices(input("git show refs/remotes/origin/feature-2")),["git show refs/remotes/origin/feature-2027"]);
+        assert!(p.choices(input("git switch origin/ma")).is_empty());assert!(p.choices(input("git tag --list origin/ma")).is_empty());
+        assert!(p.choices(input("git show refs/remotes/origin/HE")).is_empty());
+    }
+    #[test]fn git_remote_safe_slots_and_cursor(){
+        let p=test_fixture();
+        for text in ["git branch --remotes origin/ma","git branch -r origin/ma","git branch -r -d origin/ma","git push origin ma",
+            "git fetch origin/ma","git pull origin/ma","git switch origin/ma","git checkout origin/ma","git merge origin/ma",
+            "git show origin/ma","git show refs/remotes/","git show refs/remotes/origin/main","git show refs/remotes/../ma",
+            "git show refs/remotes/origin/ma^","git show refs/remotes/origin/ma:file","git show refs/remotes/origin/ma -- stat",
+            "git branch --remotes --list origin/*","git branch -r --list origin/ma;","git branch -r --list origin//ma",
+            "git branch -r --list origin/ma ","git branch -r --list -origin","git branch -r --list origin/ma\n"]{
+            assert!(p.choices(input(text)).is_empty(),"{text}");
+        }
+        let i=input("git show refs/remotes/origin/ma");assert!(p.choices(Input{selected:true,..i}).is_empty());
+        assert!(p.choices(Input{cursor:1,..i}).is_empty());assert_eq!(p.choices(i),["git show refs/remotes/origin/main"]);
+    }
+    #[test]fn git_remote_bad_loose_metadata_preserves_local_refs(){
+        let f=Fixture::new();f.branch("main");f.tag("v1");f.remote("origin/main");
+        f.put(".git/refs/remotes/origin/HEAD","ref: refs/remotes/origin/main\n");
+        f.put(".git/refs/remotes/origin/bad","ref: refs/heads/main\n");
+        let p=discover(&f.0).unwrap();assert!(p.remotes.is_empty());assert_eq!(p.branches,["main"]);assert_eq!(p.tags,["v1"]);
+        fs::remove_file(f.0.join(".git/refs/remotes/origin/bad")).unwrap();assert_eq!(discover(&f.0).unwrap().remotes,["origin/main"]);
+        f.put(".git/refs/remotes/origin/bad",&"a".repeat(MAX_REF_BYTES+1));assert!(discover(&f.0).unwrap().remotes.is_empty());
+    }
+    #[test]fn git_remote_bounds_collisions_and_order(){
+        let f=Fixture::new();f.branch("main");f.tag("v1");
+        let rows=(0..12).rev().map(|i|format!("{OID} refs/remotes/origin/feature-{i:02}\n")).collect::<String>();
+        f.put(".git/packed-refs",&format!("{rows}{OID} refs/remotes/origin/Fix\n{OID} refs/remotes/origin/fix\n{OID} refs/remotes/origin/feature-00\n"));
+        let p=discover(&f.0).unwrap();assert_eq!(p.remotes.len(),12);assert!(!p.remotes.iter().any(|s|s.eq_ignore_ascii_case("origin/fix")));
+        let choices=p.choices(input("git branch -r --list origin/feature-"));assert_eq!(choices.len(),8);
+        assert_eq!(choices[0],"git branch -r --list origin/feature-00");assert_eq!(choices[7],"git branch -r --list origin/feature-07");
+        f.put(".git/packed-refs",&(0..=MAX_ENTRIES).map(|i|format!("{OID} refs/remotes/origin/f{i:03}\n")).collect::<String>());
+        let p=discover(&f.0).unwrap();assert!(p.remotes.is_empty());assert_eq!(p.branches,["main"]);assert_eq!(p.tags,["v1"]);
+        f.put(".git/packed-refs",&(0..65).map(|i|format!("{OID} refs/remotes/origin/f{i:03}\n")).collect::<String>());
+        assert!(discover(&f.0).unwrap().remotes.is_empty());
+    }
+    #[test]fn git_remote_depth_and_name_guards(){
+        let f=Fixture::new();f.branch("main");f.remote("origin/feature/core");f.remote("origin/feature/deep/ignored");
+        f.remote("unqualified");f.remote("origin/HEAD");
+        assert_eq!(discover(&f.0).unwrap().remotes,["origin/feature/core"]);
+        for name in ["origin","origin/HEAD","origin/FETCH_HEAD","origin/a/../b","origin/feature/deep/ignored","origin/NUL","origin/bad;cmd","origin/a.lock","origin//a","../main"]{assert!(!remote_name(name),"{name}");}
+        assert!(remote_name("origin/feature/core"));
+        for i in 0..=MAX_ENTRIES{f.remote(&format!("origin/branch{i:03}"));}
+        let p=discover(&f.0).unwrap();assert!(p.remotes.is_empty());assert_eq!(p.branches,["main"]);
     }
 }
