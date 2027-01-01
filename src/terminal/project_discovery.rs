@@ -395,6 +395,15 @@ mod tests{
         s.cargo=Some(fixture());assert_eq!(s.context("git tag --list v0").project,Project::RustGit);
         assert_eq!(s.choices(input("git switch fea")),["git switch feature/terminal"]);
     }
+    #[test]fn git_remote_project_routing(){
+        let mut s=git_fixture();
+        assert_eq!(s.choices(input("git branch --remotes --list origin/ma")),["git branch --remotes --list origin/main"]);
+        assert_eq!(s.choices(input("git show refs/remotes/origin/feature-2")),["git show refs/remotes/origin/feature-2027"]);
+        assert!(s.owns_git_slot(input("git branch -r --list origin/missing")));assert!(s.choices(input("git branch -r --list origin/missing")).is_empty());
+        assert!(!s.owns_git_slot(input("git branch -r -d origin/ma")));assert!(!ProjectSnapshot::default().owns_git_slot(input("git show refs/remotes/origin/ma")));
+        s.cargo=Some(fixture());assert_eq!(s.context("git show refs/remotes/origin/ma").project,Project::RustGit);
+        assert_eq!(s.choices(input("git show refs/tags/v1")),["git show refs/tags/v1.0.0"]);
+    }
     #[test]fn unified_context_and_routing(){
         let s=combined_fixture();
         for (text,want,project) in [("cargo check --features fa","cargo check --features fast",Project::Rust),
