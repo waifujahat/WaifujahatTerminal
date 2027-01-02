@@ -414,6 +414,16 @@ mod tests{
         s.cargo=Some(fixture());assert_eq!(s.context("git log --oneline refs/heads/ma").project,Project::RustGit);
         assert_eq!(s.choices(input("git branch -r --list origin/ma")),["git branch -r --list origin/main"]);
     }
+    #[test]fn git_diff_project_routing(){
+        let mut s=git_fixture();
+        assert_eq!(s.choices(input("git diff refs/heads/ma")),["git diff refs/heads/main"]);
+        assert_eq!(s.choices(input("git diff --stat refs/tags/v1")),["git diff --stat refs/tags/v1.0.0"]);
+        assert_eq!(s.choices(input("git diff --name-only refs/remotes/origin/ma")),["git diff --name-only refs/remotes/origin/main"]);
+        assert!(s.owns_git_slot(input("git diff --cached refs/heads/missing")));assert!(s.choices(input("git diff --cached refs/heads/missing")).is_empty());
+        assert!(!s.owns_git_slot(input("git diff --no-index refs/heads/ma")));assert!(!ProjectSnapshot::default().owns_git_slot(input("git diff refs/heads/ma")));
+        s.cargo=Some(fixture());assert_eq!(s.context("git diff --name-status refs/tags/v1").project,Project::RustGit);
+        assert_eq!(s.choices(input("git log --oneline refs/heads/ma")),["git log --oneline refs/heads/main"]);
+    }
     #[test]fn unified_context_and_routing(){
         let s=combined_fixture();
         for (text,want,project) in [("cargo check --features fa","cargo check --features fast",Project::Rust),
