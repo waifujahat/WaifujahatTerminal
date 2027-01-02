@@ -105,7 +105,8 @@ pub(super) fn slot<'a>(input:Input<'a>)->Option<(&'a str,&'static str,&'a str)>{
     let (base,prefix)=input.text.rsplit_once(' ')?;
     let (namespace,name)=match base{
         "git switch"|"git branch --list"|"git tag --list"|"git branch --remotes --list"|"git branch -r --list"=>("",prefix),
-        "git show"|"git log"|"git log --oneline"=>["refs/heads/","refs/tags/","refs/remotes/"].into_iter()
+        "git show"|"git log"|"git log --oneline"|"git diff"|"git diff --stat"|"git diff --name-only"|"git diff --name-status"|"git diff --cached"=>
+            ["refs/heads/","refs/tags/","refs/remotes/"].into_iter()
             .find_map(|namespace|prefix.strip_prefix(namespace).map(|name|(namespace,name)))?,
         _=>return None
     };
@@ -345,6 +346,46 @@ mod tests{
         assert_eq!(p.choices(input("git show refs/remotes/feature/")),["git show refs/remotes/feature/remote"]);
         let empty=GitProject{branches:Vec::new(),tags:Vec::new(),remotes:Vec::new()};
         assert!(empty.choices(input("git log refs/heads/feature/")).is_empty());
+    }
+    #[test]fn git_diff_explicit_ref_matrix(){
+        let p=test_fixture();
+        for verb in ["git diff","git diff --stat","git diff --name-only","git diff --name-status","git diff --cached"]{
+            for (prefix,want) in [("refs/heads/fea","refs/heads/feature/terminal"),("refs/tags/v0","refs/tags/v0.2.0"),
+                ("refs/remotes/origin/ma","refs/remotes/origin/main")]{
+                let text=format!("{verb} {prefix}");assert_eq!(p.choices(input(&text)),[format!("{verb} {want}")]);
+            }
+        }
+        for text in ["git diff refs/heads/main","git diff --name-only refs/tags/v1.0.0","git diff --stat refs/remotes/origin/main",
+            "git diff refs/heads/v0","git diff refs/tags/fea","git diff refs/remotes/missing"]{
+            assert!(slot(input(text)).is_some());assert!(p.choices(input(text)).is_empty(),"{text}");
+        }
+    }
+    #[test]fn git_diff_reject_ambiguous_and_unsafe_input(){
+        let p=test_fixture();
+        for text in ["git diff ma","git diff HEAD","git diff refs/heads/","git diff refs/pull/1","git diff --no-index refs/heads/ma",
+            "git diff --ext-diff refs/heads/ma","git diff --stat --cached refs/heads/ma","git diff -- refs/heads/ma",
+            "git diff refs/heads/main refs/tags/v1","git diff refs/heads/main..refs/tags/v1","git diff refs/heads/ma^",
+            "git diff refs/heads/ma~1","git diff refs/heads/ma:path","git diff refs/heads/ma -- file","git diff refs/heads/../ma",
+            "git diff refs/heads/ma;","git diff refs/heads/m*","git diff refs/heads/-ma","git diff refs/heads/ma ",
+            "git diff refs/heads/ma\n","git  diff refs/heads/ma","git Diff refs/heads/ma","git diff refs/heads/feature//",
+            "git reset refs/heads/ma","git merge refs/heads/ma","git checkout refs/heads/ma"]{
+            assert!(slot(input(text)).is_none());assert!(p.choices(input(text)).is_empty(),"{text}");
+        }
+        let i=input("git diff --cached refs/heads/ma");
+        assert!(slot(Input{selected:true,..i}).is_none());assert!(slot(Input{cursor:1,..i}).is_none());
+        assert!(p.choices(Input{selected:true,..i}).is_empty());assert!(p.choices(Input{cursor:1,..i}).is_empty());
+        assert_eq!(p.choices(i),["git diff --cached refs/heads/main"]);
+        let over=format!("git diff refs/heads/{}","a".repeat(257));assert!(slot(input(&over)).is_none());
+    }
+    #[test]fn git_diff_namespace_and_budget(){
+        let p=GitProject{branches:(0..12).map(|i|format!("feature/f{i:02}")).collect(),
+            tags:vec!["feature/tag".into()],remotes:vec!["feature/remote".into()]};
+        let choices=p.choices(input("git diff --stat refs/heads/feature/"));
+        assert_eq!(choices.len(),8);assert_eq!(choices[0],"git diff --stat refs/heads/feature/f00");
+        assert_eq!(choices[7],"git diff --stat refs/heads/feature/f07");
+        assert_eq!(p.choices(input("git diff --name-status refs/tags/feature/")),["git diff --name-status refs/tags/feature/tag"]);
+        assert_eq!(p.choices(input("git diff --name-only refs/remotes/feature/")),["git diff --name-only refs/remotes/feature/remote"]);
+        assert!(p.choices(input("git diff refs/remotes/feature/tag")).is_empty());
     }
     #[test]fn git_inspection_fixture_unique_under_parallel_creation(){
         let barrier=std::sync::Barrier::new(8);
