@@ -404,6 +404,16 @@ mod tests{
         s.cargo=Some(fixture());assert_eq!(s.context("git show refs/remotes/origin/ma").project,Project::RustGit);
         assert_eq!(s.choices(input("git show refs/tags/v1")),["git show refs/tags/v1.0.0"]);
     }
+    #[test]fn git_inspection_project_routing(){
+        let mut s=git_fixture();
+        assert_eq!(s.choices(input("git show refs/heads/ma")),["git show refs/heads/main"]);
+        assert_eq!(s.choices(input("git log refs/tags/v1")),["git log refs/tags/v1.0.0"]);
+        assert_eq!(s.choices(input("git log --oneline refs/remotes/origin/ma")),["git log --oneline refs/remotes/origin/main"]);
+        assert!(s.owns_git_slot(input("git log refs/heads/missing")));assert!(s.choices(input("git log refs/heads/missing")).is_empty());
+        assert!(!s.owns_git_slot(input("git log refs/other/ma")));assert!(!ProjectSnapshot::default().owns_git_slot(input("git log refs/heads/ma")));
+        s.cargo=Some(fixture());assert_eq!(s.context("git log --oneline refs/heads/ma").project,Project::RustGit);
+        assert_eq!(s.choices(input("git branch -r --list origin/ma")),["git branch -r --list origin/main"]);
+    }
     #[test]fn unified_context_and_routing(){
         let s=combined_fixture();
         for (text,want,project) in [("cargo check --features fa","cargo check --features fast",Project::Rust),

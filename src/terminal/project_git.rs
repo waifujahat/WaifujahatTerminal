@@ -2,7 +2,7 @@
  * Waifujahat Terminal
  * Author : waifujahat
  * Module : Terminal / Local Git reference discovery
- * Purpose : Reads bounded local branch, tag and remote-tracking references without invoking Git or executing repository content.
+ * Purpose : Reads bounded local Git references and supplies explicit ref inspection suggestions without invoking Git.
  */
 use std::{fs,io::ErrorKind,path::Path};
 use super::{intelligence_lanjutan::Input,project_discovery::{names_with,open_dir,read_manifest,read_metadata,safe_name}};
@@ -100,25 +100,25 @@ pub(super) fn discover(root:&Path)->Option<GitProject>{
     let remotes=discover_refs(&refs,"refs/remotes/",packed_refs.as_deref()).unwrap_or_default();
     Some(GitProject{branches,tags,remotes})
 }
-pub(super) fn slot<'a>(input:Input<'a>)->Option<(&'a str,&'a str)>{
+pub(super) fn slot<'a>(input:Input<'a>)->Option<(&'a str,&'static str,&'a str)>{
     if input.selected || input.cursor!=input.text.len() || input.text.len()>256{return None;}
     let (base,prefix)=input.text.rsplit_once(' ')?;
-    let name=match base{
-        "git switch"|"git branch --list"|"git tag --list"|"git branch --remotes --list"|"git branch -r --list"=>prefix,
-        "git show"=>prefix.strip_prefix("refs/tags/").or_else(||prefix.strip_prefix("refs/remotes/"))?,
+    let (namespace,name)=match base{
+        "git switch"|"git branch --list"|"git tag --list"|"git branch --remotes --list"|"git branch -r --list"=>("",prefix),
+        "git show"|"git log"|"git log --oneline"=>["refs/heads/","refs/tags/","refs/remotes/"].into_iter()
+            .find_map(|namespace|prefix.strip_prefix(namespace).map(|name|(namespace,name)))?,
         _=>return None
     };
-    branch_prefix(name).then_some((base,prefix))
+    branch_prefix(name).then_some((base,namespace,name))
 }
 impl GitProject {
     pub(super) fn choices(&self,input:Input<'_>)->Vec<String>{
-        let Some((base,prefix))=slot(input)else{return Vec::new();};
-        let (names,namespace,prefix)=match base{
-            "git tag --list"=>(&self.tags,"",prefix),
-            "git branch --remotes --list"|"git branch -r --list"=>(&self.remotes,"",prefix),
-            "git show" if prefix.starts_with("refs/remotes/")=>(&self.remotes,"refs/remotes/",prefix.strip_prefix("refs/remotes/").unwrap_or(prefix)),
-            "git show"=>(&self.tags,"refs/tags/",prefix.strip_prefix("refs/tags/").unwrap_or(prefix)),
-            _=>(&self.branches,"",prefix)
+        let Some((base,namespace,prefix))=slot(input)else{return Vec::new();};
+        let names=match (base,namespace){
+            ("git tag --list","")|(_,"refs/tags/")=>&self.tags,
+            ("git branch --remotes --list"|"git branch -r --list","")|(_,"refs/remotes/")=>&self.remotes,
+            ("git switch"|"git branch --list","")|(_,"refs/heads/")=>&self.branches,
+            _=>return Vec::new()
         };
         names.iter().filter(|name|name.starts_with(prefix) && name.len()>prefix.len()).take(8)
             .map(|name|format!("{base} {namespace}{name}")).collect()
@@ -140,7 +140,9 @@ mod tests{
     struct Fixture(PathBuf);
     impl Fixture{
         fn new()->Self{
-            let p=std::env::temp_dir().join(format!("waifujahat-git-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            static NEXT_ID:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+            let id=NEXT_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+            let p=std::env::temp_dir().join(format!("waifujahat-git-{}-{}-{id}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
             fs::create_dir(&p).unwrap();let f=Self(p);
             fs::create_dir_all(f.0.join(".git/refs/heads")).unwrap();fs::create_dir(f.0.join(".git/objects")).unwrap();
             f.put(".git/HEAD","ref: refs/heads/main\n");f
@@ -301,5 +303,57 @@ mod tests{
         assert!(remote_name("origin/feature/core"));
         for i in 0..=MAX_ENTRIES{f.remote(&format!("origin/branch{i:03}"));}
         let p=discover(&f.0).unwrap();assert!(p.remotes.is_empty());assert_eq!(p.branches,["main"]);
+    }
+    #[test]fn git_inspection_explicit_ref_matrix(){
+        let p=test_fixture();
+        for verb in ["git show","git log","git log --oneline"]{
+            for (prefix,expected) in [("refs/heads/fea","refs/heads/feature/terminal"),("refs/tags/v0","refs/tags/v0.2.0"),
+                ("refs/remotes/origin/ma","refs/remotes/origin/main")]{
+                let text=format!("{verb} {prefix}");assert_eq!(p.choices(input(&text)),[format!("{verb} {expected}")]);
+            }
+        }
+        assert_eq!(p.choices(input("git log --oneline refs/remotes/upstream/release/")),["git log --oneline refs/remotes/upstream/release/2027.1"]);
+        assert_eq!(p.choices(input("git show refs/heads/feature/")),["git show refs/heads/feature/terminal"]);
+        for text in ["git show refs/heads/v0","git log refs/tags/fea","git log --oneline refs/remotes/feature/t","git log refs/heads/origin/ma",
+            "git log refs/remotes/origin/missing","git show refs/heads/main","git log refs/tags/v0.2.0","git log --oneline refs/remotes/origin/main"]{
+            assert!(slot(input(text)).is_some());assert!(p.choices(input(text)).is_empty(),"{text}");
+        }
+    }
+    #[test]fn git_inspection_reject_ambiguous_and_unsafe_input(){
+        let p=test_fixture();
+        for text in ["git log ma","git log --oneline origin/ma","git log HEAD","git log refs/","git log refs/heads/","git log refs/heads/../ma",
+            "git log refs/heads/ma^","git log refs/heads/ma~1","git log refs/heads/ma..release","git log refs/heads/ma:path",
+            "git log refs/heads/ma -- file","git log -- refs/heads/ma","git log --format=oneline refs/heads/ma","git log --oneline --all refs/heads/ma",
+            "git log --oneline refs/heads/ma;","git log --oneline refs/heads/ma ","git log refs/heads/feature//","git log refs/tags/v*",
+            "git log refs/stash/ma","git log refs/heads/-ma","git show refs/pull/1","git  log refs/heads/ma","git LOG refs/heads/ma",
+            "git log refs/heads/ma\n","git checkout refs/heads/ma","git reset refs/heads/ma","git merge refs/heads/ma","git push refs/heads/ma"]{
+            assert!(slot(input(text)).is_none());assert!(p.choices(input(text)).is_empty(),"{text}");
+        }
+        let i=input("git log --oneline refs/heads/ma");
+        assert!(slot(Input{selected:true,..i}).is_none());assert!(slot(Input{cursor:1,..i}).is_none());
+        assert!(p.choices(Input{selected:true,..i}).is_empty());assert!(p.choices(Input{cursor:1,..i}).is_empty());
+        assert_eq!(p.choices(i),["git log --oneline refs/heads/main"]);
+        let over=format!("git log refs/heads/{}","a".repeat(257));assert!(slot(input(&over)).is_none());
+    }
+    #[test]fn git_inspection_order_and_namespace_budget(){
+        let names=(0..12).map(|i|format!("feature/f{i:02}")).collect::<Vec<_>>();
+        let p=GitProject{branches:names,tags:vec!["feature/tag".into()],remotes:vec!["feature/remote".into()]};
+        let choices=p.choices(input("git log --oneline refs/heads/feature/"));
+        assert_eq!(choices.len(),8);assert_eq!(choices[0],"git log --oneline refs/heads/feature/f00");
+        assert_eq!(choices[7],"git log --oneline refs/heads/feature/f07");
+        assert_eq!(p.choices(input("git log refs/tags/feature/")),["git log refs/tags/feature/tag"]);
+        assert_eq!(p.choices(input("git show refs/remotes/feature/")),["git show refs/remotes/feature/remote"]);
+        let empty=GitProject{branches:Vec::new(),tags:Vec::new(),remotes:Vec::new()};
+        assert!(empty.choices(input("git log refs/heads/feature/")).is_empty());
+    }
+    #[test]fn git_inspection_fixture_unique_under_parallel_creation(){
+        let barrier=std::sync::Barrier::new(8);
+        let fixtures=std::thread::scope(|scope|{
+            let jobs:Vec<_>=(0..8).map(|_|{let barrier=&barrier;scope.spawn(move ||{barrier.wait();Fixture::new()})}).collect();
+            jobs.into_iter().map(|job|job.join().unwrap()).collect::<Vec<_>>()
+        });
+        for (i,fixture) in fixtures.iter().enumerate(){
+            assert!(fixture.0.is_dir());assert!(fixtures[..i].iter().all(|other|other.0!=fixture.0));
+        }
     }
 }
